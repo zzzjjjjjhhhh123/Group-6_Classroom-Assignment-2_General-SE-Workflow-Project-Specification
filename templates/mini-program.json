@@ -1,0 +1,18 @@
+{
+  "key": "mini-program",
+  "name": "小程序",
+  "description": "上架前必评审：每个模块追加评审任务（编码→测试→评审），并行上限压到 2，多一道发布闸门。",
+  "decompose": {
+    "granularity": "medium",
+    "auto_test_task": true,
+    "auto_review_task": true,
+    "split_non_functional": true
+  },
+  "orchestrate": {
+    "strategy": "role_batch",
+    "max_parallel": 2,
+    "per_role_wip_limit": 2
+  },
+  "stages": {"converge": true},
+  "gates": ["G1", "G3", "G4"]
+}

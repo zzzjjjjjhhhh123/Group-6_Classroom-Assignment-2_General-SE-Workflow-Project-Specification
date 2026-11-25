@@ -346,6 +346,8 @@
   .spec-entry-title b{font-size:12px;color:#33415c}
   .spec-entry-title span,.spec-entry-foot .hint{color:#8792a6;font-size:9.5px}
   .spec-entry .chips{justify-content:flex-end}
+  .tpl-bar{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .tpl-bar .tpl-label{font-size:10.5px;color:#7a869f;white-space:nowrap}
   .spec-entry .chip{padding:4px 9px;border-color:#e3e8f2;background:#f8f9fc;color:#65728a;font-size:9.5px}
   .spec-entry .chip:hover,.spec-entry .chip.on{border-color:#cbd5fa;background:#f0f3ff;color:#4c63d0}
   .spec-entry textarea{display:block;width:100%;min-height:88px;height:88px;margin:12px 0 9px;resize:vertical;padding:10px 12px;border:1px solid #e2e7f0;border-radius:10px;background:#fbfcfe;color:#34415b;font:11px/1.6 var(--mono)}
@@ -856,6 +858,8 @@
             <div class="spec-entry-title"><b>需求输入</b><span>可以先说想法，也可以直接提交已有规格</span></div>
             <div class="chips" id="exampleChips"></div>
           </div>
+          <div class="tpl-bar"><span class="tpl-label">项目类型模板</span><div class="chips" id="templateChips"></div></div>
+          <div class="hint" id="tplHint" style="margin-top:4px">选一个项目类型，分解粒度、评审开关、并行策略与阶段序列会按模板预置；也可手动改。</div>
           <div class="entry-scope" id="entryScope"></div>
           <div class="entry-modes">
             <button class="entry-mode on" id="ideaModeBtn" type="button">先说产品想法</button>
@@ -964,6 +968,7 @@ const state = {
   selected: null, impactReqId: null, simIndex: -1, busy: false,
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
   heatMode: "off", runEventsCache: null,
+  templateKey: "", templates: [],
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1029,6 +1034,7 @@ async function boot(attempt = 0) {
     const box = $("#exampleChips");
     box.innerHTML = ex.examples.map(e => `<span class="chip" data-file="${e.file}">${e.name}</span>`).join("");
     box.querySelectorAll(".chip").forEach(c => c.onclick = () => loadExample(c.dataset.file));
+    loadTemplates(cfg.strategies);
     loadRuns();
 
     // 支持 ?file=spec_case_b.md&strategy=max_parallel&auto=1 直接跑到结果页（课堂演示用）
@@ -1061,6 +1067,50 @@ function updateStrategyHint(list) {
   $("#strategyHint").textContent = s ? s.desc : "";
 }
 
+/* ---------------- M4 项目类型模板 ---------------- */
+let strategyList = [];
+
+async function loadTemplates(strategies) {
+  strategyList = strategies || [];
+  try {
+    const data = await api("/api/templates");
+    const tpls = data.templates || [];
+    if (!tpls.length) return;
+    state.templates = tpls;
+    if (!state.templateKey) state.templateKey = (tpls.find(t => t.default) || tpls[0]).key;
+    const box = $("#templateChips");
+    box.innerHTML = tpls.map(t => `<span class="chip${t.key === state.templateKey ? " on" : ""}" data-tpl="${esc(t.key)}">${esc(t.name)}</span>`).join("");
+    box.querySelectorAll("[data-tpl]").forEach(c => c.onclick = () => selectTemplate(c.dataset.tpl));
+    renderTplHint();
+  } catch (e) { /* 模板加载失败不影响主流程 */ }
+}
+
+function selectTemplate(key) {
+  state.templateKey = key;
+  const t = (state.templates || []).find(x => x.key === key) || {};
+  const d = t.decompose || {}, o = t.orchestrate || {};
+  if (d.granularity) $("#granularity").value = d.granularity;
+  if (typeof d.auto_review_task === "boolean") $("#autoReview").value = d.auto_review_task ? "on" : "off";
+  if (o.strategy) {
+    $("#strategy").value = o.strategy;
+    updateStrategyHint(strategyList);
+  }
+  if (o.max_parallel) $("#maxParallel").value = o.max_parallel;
+  if (typeof o.per_role_wip_limit === "number") $("#wipLimit").value = o.per_role_wip_limit;
+  document.querySelectorAll("#templateChips [data-tpl]").forEach(c => c.classList.toggle("on", c.dataset.tpl === key));
+  renderTplHint();
+  logEvent("info", "template", "切换", `已应用项目模板「${t.name || key}」：配置已按模板预置，提交后阶段序列会真实变化`);
+}
+
+function renderTplHint() {
+  const el = $("#tplHint");
+  if (!el) return;
+  const t = (state.templates || []).find(x => x.key === state.templateKey);
+  if (!t) { el.textContent = "选一个项目类型，分解粒度、评审开关、并行策略与阶段序列会按模板预置；也可手动改。"; return; }
+  const st = t.stages || {};
+  el.textContent = `${t.description || ""}（收敛：${st.converge === false ? "跳过" : "开启"}｜闸门：${(t.gates || []).join("/") || "—"}）`;
+}
+
 async function loadExample(file) {
   const data = await api("/api/example?file=" + encodeURIComponent(file));
   setEntryMode("spec");
@@ -1078,6 +1128,7 @@ async function run(requireCompleteSpec = false) {
   try {
     const payload = {
       spec_text: text,
+      template: state.templateKey || undefined,
       decompose: { granularity: $("#granularity").value, auto_review_task: $("#autoReview").value === "on" },
       orchestrate: readOrchestrate(),
     };
@@ -1169,7 +1220,7 @@ async function makeIdeaDraft(proposal) {
     ? "已选定方案，正在按该方案重新生成规格…（约 10 秒）"
     : "正在组织多角色讨论、比较建设方案…（约 10 秒；失败会自动退回模板）";
   try {
-    const data = await api("/api/draft-spec", {idea, proposal});
+    const data = await api("/api/draft-spec", {idea, proposal, template: state.templateKey || undefined});
     ideaDraftBase = data.draft_markdown || "";
     ideaDraftCurrent = ideaDraftBase;
     ideaChoiceSchema = data.choice_questions || [];

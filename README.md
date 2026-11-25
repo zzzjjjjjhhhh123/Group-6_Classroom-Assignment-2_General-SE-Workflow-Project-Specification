@@ -91,6 +91,7 @@ JSON 对象支持 `product`、`goal`、`modules`（模块含 `name` 和 `require
 14. **复盘能力（指标 / 偏差 / 归因 / 建议）**：任一历史 run 可一键生成复盘报告——阶段耗时瀑布、模型与人工占比、计划 vs 实际偏差表（批次/任务/失败/重排）、四类归因、可直接执行的改进建议，并可导出 Markdown。界面“运行与复盘”页支持选择记录、查看报告、回放到事件流。
 15. **人工等待被量化**：闸门确认（G1 想法确认 / G3 计划审批 / G4 失败处置）的等待时长随 `gate.pass` 事件记录；当等待超过运行时长时，归因会明确写出“流程实际周期由人决定”，而不是把人的时间吞进总耗时。
 16. **三视图可视化（同一份 Run 数据）**：① Span 瀑布图——阶段区间按真实时间轴展开，缩进表示嵌套层级，人工闸门与重排用虚线标在时间轴上；② 甘特双条——每个批次上条为计划窗口（段宽∝人日），下条为真实执行窗口（来自 task.start/done/fail 事件），失败标红、未结束标灰；③ DAG 热力——依赖图可切换“工作量 / 被依赖数 / 执行状态”三种热力着色，执行状态来自当前 run 的事件缓存（失败红、返工橙、完成绿）。三者在复盘页与编排页共享同一份事件流，无第三方图表库。
+17. **项目类型模板（可定制流程）**：需求输入区可选四种项目模板——网页应用（默认全流程）、小程序（上架必评审，编码→测试→评审闭环 + 发布闸门）、后端/API 服务（契约优先、无前端角色、关键路径优先）、数据分析（轻流程：跳过二轮收敛、不开联调/评审）。模板改变的是**真实阶段序列**（任务多寡、评审任务有无、收敛轮次），不是标签；显式传参仍可覆盖模板默认值（模板打底，人说了算）；模板快照写入 run 记录，旧 run 可复现当时流程。新增项目类型只需在 `templates/` 放一个 JSON，不改代码。
 
 ## 可配置项
 
@@ -102,6 +103,7 @@ JSON 对象支持 `product`、`goal`、`modules`（模块含 `name` 和 `require
 | 分解规则 | `auto_review_task` | 开/关 | 是否每模块追加评审任务（编码→测试→评审闭环；默认关） |
 | 分解规则 | `role_pool` | 角色列表 | 任务只派给团队里真实存在的角色 |
 | 估算范围 | `min_estimate_days` / `max_estimate_days` | 0.5–2 人日 | 单任务估算边界；界面编辑也遵循此范围 |
+| 项目模板 | `template` | web-app / mini-program / data-service / data-analysis | 模板预置分解与编排默认值及阶段开关；显式参数可覆盖 |
 | 编排 | `strategy` | 依赖优先 / 并行最大化 / 角色批量 / 关键路径优先 | 决定批次划分方式 |
 | 编排 | `max_parallel` | 1–8 | 每批最多并行任务数 |
 | 编排 | `per_role_wip_limit` | 0–8 | 一个角色同时最多承担几个任务（0=不限） |
@@ -121,10 +123,12 @@ se-workflow/
 ├─ llm.py            DeepSeek 客户端（urllib，无第三方依赖）
 ├─ observability.py 可观测底座：Run / Span / Event + Run Store（runs/<id>/events.jsonl）
 ├─ metrics.py       复盘分析：指标聚合、计划偏差、耗时归因、改进建议、Markdown 报告
+├─ templates.py      项目类型模板加载（M4 可定制：四种内置模板，JSON 声明式）
+├─ templates/        四类项目模板 JSON（网页应用 / 小程序 / 后端服务 / 数据分析）
 ├─ web/index.html    单页可视化（原生 JS，自绘 SVG 依赖图 + 运行与复盘页）
 ├─ docs/            可观测框架设计（六层结构、事件规范、分工、里程碑）
 ├─ examples/         三份不同产品的样例设计规格
-└─ tests/            51 条自测（python -m unittest discover -s tests -v）
+└─ tests/            58 条自测（python -m unittest discover -s tests -v）
 ```
 
 ## 接口
@@ -133,12 +137,13 @@ se-workflow/
 |---|---|---|
 | GET | `/api/config` | 策略、粒度预设、LLM 是否可用 |
 | GET | `/api/examples` `/api/example?file=` | 样例规格列表 / 原文 |
-| POST | `/api/run` | `{spec_text, decompose, orchestrate, project_id?}` → spec + tasks + plan + coverage + events + trace |
+| POST | `/api/run` | `{spec_text, template?, decompose?, orchestrate?, project_id?}` → spec + tasks + plan + coverage + events + trace（模板默认值打底，显式参数覆盖） |
 | POST | `/api/reorchestrate` | `{spec, tasks, orchestrate}` → 新计划 + 版本差异（人工审核后重排） |
 | POST | `/api/simulate` | `{tasks, plan, fail_task_ids?, run_id?}` → 演练推进的状态事件（同时写入 Run Store） |
 | POST | `/api/replan` | `{spec, tasks, plan, failed_task_ids, done_task_ids, orchestrate, run_id?}` → 动态重排 + 计划差异（续写同一 run） |
 | GET | `/api/runs?project_id=&limit=` | 运行记录列表（新→旧；不传 project_id 则跨项目列出） |
 | GET | `/api/run?id=` | 单次运行：元信息 + 事件流（最近 300 条）+ 指标 + 偏差 + 归因 + 建议 + `plan_detail`/`tasks_detail`（瀑布/甘特/热力的数据源） |
+| GET | `/api/templates` | 项目类型模板列表（含分解/编排默认值、阶段开关、闸门） |
 | GET | `/api/review?id=` | 同上，另含可直接交付的 Markdown 复盘报告 |
 | POST | `/api/run/event` | `{run_id, type, stage, actor, data, finish?}` → 人工事件入观测（`human.* / gate.* / task.* / anomaly`） |
 | GET | `/api/projects` `/api/project?id=` | 项目列表 / 项目资料、聊天历史与链路追踪（`traces`） |

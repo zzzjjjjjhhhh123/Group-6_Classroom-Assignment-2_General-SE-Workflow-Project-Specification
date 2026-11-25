@@ -1,0 +1,19 @@
+{
+  "key": "data-service",
+  "name": "后端 / API 服务",
+  "description": "契约优先：角色池不含前端，关键路径优先排期，接口评审强制开，适合 API / 微服务类项目。",
+  "decompose": {
+    "granularity": "coarse",
+    "auto_test_task": true,
+    "auto_review_task": true,
+    "split_non_functional": true,
+    "role_pool": ["pm", "backend", "qa", "devops"]
+  },
+  "orchestrate": {
+    "strategy": "critical_path",
+    "max_parallel": 4,
+    "per_role_wip_limit": 3
+  },
+  "stages": {"converge": true},
+  "gates": ["G1", "G3"]
+}

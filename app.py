@@ -49,6 +49,7 @@ from llm import LLMError
 from spec_parser import parse_spec
 import metrics
 from observability import RunRecorder, list_all_runs, list_runs, load_run, open_span, read_events
+from templates import get_template, list_templates, template_snapshot
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
@@ -228,16 +229,27 @@ def _review_payload(run_id: str) -> dict:
     return review
 
 
-def build_draft(idea: str, details: str = "", proposal: str = "", project_id=None) -> dict:
+def _template_merged_cfgs(body: dict):
+    """M4：按请求里的 template 键取模板，其 decompose/orchestrate 作为默认值打底，
+    请求里显式传的字段仍然覆盖（模板打底，人说了算）。返回 (模板, 分解配置, 编排配置)。"""
+    tpl = get_template(body.get("template"))
+    d_src = {**((tpl or {}).get("decompose") or {}), **(body.get("decompose") or {})}
+    o_src = {**((tpl or {}).get("orchestrate") or {}), **(body.get("orchestrate") or {})}
+    return tpl, _decompose_cfg(d_src), _orchestrate_cfg(o_src)
+
+
+def build_draft(idea: str, details: str = "", proposal: str = "", project_id=None, template: dict = None) -> dict:
     """想法 → 多体讨论 + 建设方案 + 多方评价 + 规格草稿。
 
     proposal 非空表示用户已选定方案，规格对齐该方案重新生成。
     模型优先（任意领域都能进），失败退回快速模板并说明原因。
     全程记录 trace（链路编号 + 每次模型调用的耗时/成败），并写入 Run Store（可回放、可复盘）。
+    template：M4 项目类型模板，stages.converge=false 会真的跳过第二轮收敛。
     """
     trace = _new_trace("idea_to_spec")
     started = time.time()
-    rec = _start_run(project_id, "idea-to-spec", {"model": _LLM_CFG.model if _LLM_CFG.available else "rule-template"}, (idea or "")[:40])
+    tpl_key = (template or {}).get("key") or ""
+    rec = _start_run(project_id, tpl_key or "idea-to-spec", {"model": _LLM_CFG.model if _LLM_CFG.available else "rule-template", "template_snapshot": template_snapshot(template)}, (idea or "")[:40])
     idea_stage = open_span(rec, "idea", "pm-agent", chars=len(idea)).begin()
     cfg = _LLM_CFG
     if cfg.available:
@@ -277,8 +289,17 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
     emitted = _emit_trace_calls(rec, trace, 0, "idea")
 
     # 第二轮收敛（chatmanager 式）：互相回应 → 共识决策。LLM 主路径 + 规则兜底。
+    # 模板的 stages.converge=false 时跳过（轻流程：一轮讨论直接出规格）。
     conv_stage = open_span(rec, "converge", "pm-agent").begin()
-    if draft.get("discussion"):
+    stages_cfg = (template or {}).get("stages") or {}
+    if not stages_cfg.get("converge", True):
+        conv = {"rebuttals": [], "consensus": {"agreed": [], "diverged": [], "suggestion": []}, "converge_mode": "模板跳过收敛"}
+        _record_llm_call(trace, "模板跳过收敛", "rule-template", time.time(), True)
+        draft["rebuttals"] = []
+        draft["consensus"] = conv["consensus"]
+        draft["converge_mode"] = "模板跳过收敛"
+        draft["converge_skipped"] = True
+    elif draft.get("discussion"):
         t_conv = time.time()
         conv = None
         if cfg.available and draft.get("source") == "llm":
@@ -425,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                         "strategies": [{"key": k, "label": v["label"], "desc": v["desc"]} for k, v in STRATEGIES.items()],
                     }
                 )
+            if path == "/api/templates":
+                return self._json({"ok": True, "templates": list_templates()})
             if path == "/api/examples":
                 return self._json({"examples": list_samples()})
             if path == "/api/projects":
@@ -578,14 +601,17 @@ class Handler(BaseHTTPRequestHandler):
                     if blocking:
                         questions = "；".join(q["question"] for q in blocking)
                         return self._json({"ok": False, "error": "规格还缺少必要内容：" + questions, "questions": blocking}, 400)
-                dcfg = _decompose_cfg(body.get("decompose") or {})
-                ocfg = _orchestrate_cfg(body.get("orchestrate") or {})
+                tpl, dcfg, ocfg = _template_merged_cfgs(body)
                 trace = _new_trace("decompose_orchestrate")
                 started = time.time()
                 rec = _start_run(
                     body.get("project_id"),
-                    str(body.get("template") or "web-app"),
-                    {"decompose": dcfg.to_dict(), "orchestrate": ocfg.to_dict()},
+                    (tpl or {}).get("key") or str(body.get("template") or "web-app"),
+                    {
+                        "decompose": dcfg.to_dict(),
+                        "orchestrate": ocfg.to_dict(),
+                        "template_snapshot": template_snapshot(tpl),
+                    },
                     "",
                 )
                 with _LOCK:
@@ -606,7 +632,7 @@ class Handler(BaseHTTPRequestHandler):
                 details = str(body.get("details") or "")
                 proposal = str(body.get("proposal") or "")
                 try:
-                    draft = build_draft(idea, details, proposal=proposal, project_id=body.get("project_id"))
+                    draft = build_draft(idea, details, proposal=proposal, project_id=body.get("project_id"), template=get_template(body.get("template")))
                     draft["preview"] = parse_spec(draft["draft_markdown"]).to_dict()
                     return self._json(draft)
                 except ValueError as exc:
