@@ -387,6 +387,16 @@
   .metric.bad b{color:#a33d3d}
   .metric.wide{grid-column:1/-1}
   .runs-report{white-space:pre-wrap;font-size:11.5px;line-height:1.65;background:#fbfcfe;border:1px solid #e2e7f0;border-radius:10px;padding:12px 14px;max-height:560px;overflow:auto;color:#2b3f66;font-family:var(--font-mono,ui-monospace,monospace)}
+  .runs-viz{display:grid;gap:12px;margin:10px 0}
+  .viz-card{border:1px solid #e2e7f0;border-radius:10px;background:#fff;padding:10px 12px}
+  .viz-card h5{margin:0 0 4px;font-size:12.5px;color:#2b3f66}
+  .viz-card h5 .sub{font-weight:400;color:#7a869f;font-size:11px;margin-left:6px}
+  .viz-hint{font-size:11px;color:#7a869f;margin:6px 0 2px}
+  .viz-scroll{overflow:auto}
+  svg.wf,svg.gantt{display:block}
+  .heat-legend{display:flex;align-items:center;gap:8px;font-size:11px;color:#7a869f;margin-top:6px}
+  .heat-legend .bar{width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,#f1f5f9,#fcd34d,#dc2626)}
+  .heat-select{padding:4px 8px;border:1px solid #d9e0ec;border-radius:8px;background:#fff;font-size:11.5px;color:#2b3f66}
   .disc-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
   .disc-sec-title{color:#34415b;font-size:11px;font-weight:700}
   .disc-sec-note{color:#8d93a0;font-size:10px}
@@ -933,6 +943,7 @@
             <button class="ghost" id="refreshRunsBtn" type="button">刷新</button>
           </div>
           <div class="runs-metrics" id="runMetrics"><div class="hint">选择一条运行记录，查看指标、计划偏差与改进建议。</div></div>
+          <div class="runs-viz" id="runViz"><div class="hint">查看复盘后，这里会渲染阶段瀑布图与「计划 vs 实际」甘特双条。</div></div>
           <pre class="runs-report" id="runReport" hidden></pre>
         </div>
       </div>
@@ -952,6 +963,7 @@ const state = {
   events: [], planDiff: null, history: [],
   selected: null, impactReqId: null, simIndex: -1, busy: false,
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
+  heatMode: "off", runEventsCache: null,
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1078,6 +1090,7 @@ async function run(requireCompleteSpec = false) {
     lastRunTrace = data.trace || null;
     renderTraceBar();
     state.runId = data.run_id || "";
+    state.runEventsCache = null;
     loadRuns();
     pushHistory(data);
     saveWorkflow();
@@ -1754,8 +1767,15 @@ function renderPlan() {
     </div>
 
     <div class="card">
-      <h4>任务依赖图<span class="sub">按拓扑层级从左到右排布，红线为关键路径，点击节点看详情</span></h4>
-      <div class="dagwrap">${renderDag(state.tasks, p, byId, critSet)}</div>
+      <h4>任务依赖图<span class="sub">按拓扑层级从左到右排布，红线为关键路径，点击节点看详情</span>
+        <span style="margin-left:auto"><select id="heatMode" class="heat-select">
+          <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力：关闭</option>
+          <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>热力：工作量（人日）</option>
+          <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>热力：被依赖数</option>
+          <option value="run"${state.heatMode === "run" ? " selected" : ""}>热力：执行状态（需运行数据）</option>
+        </select></span></h4>
+      <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
+      <div class="heat-legend" id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</div>
       <div class="hint" style="margin-top:8px">图宽超过可视区时可左右拖动底部滚动条；悬停节点可查看任务详情，点击需求表中的行可高亮关联任务。</div>
       <div class="legend">
         ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
@@ -1819,6 +1839,8 @@ function renderPlan() {
   if (sim) sim.onclick = simulateRun;
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
+  const heatSel = $("#heatMode");
+  if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1874,6 +1896,7 @@ function renderDag(tasks, plan, byId, critSet) {
   }));
 
   const impact = requirementImpact();
+  const heat = dagHeatData(tasks);
   const nodes = tasks.map(t => {
     const p = pos[t.task_id];
     if (!p) return "";
@@ -1883,6 +1906,7 @@ function renderDag(tasks, plan, byId, critSet) {
     const direct = impact?.direct.has(t.task_id);
     const downstream = impact?.downstream.has(t.task_id);
     const impactOn = !!state.impactReqId;
+    const hf = heatNodeFill(heat, t.task_id);
     const stroke = blocked ? "#d8a13c"
       : (impactOn && direct ? "#0f766e"
       : (impactOn && downstream ? "#7c3aed"
@@ -1891,12 +1915,12 @@ function renderDag(tasks, plan, byId, critSet) {
     const dash = blocked ? 'stroke-dasharray="5 3"' : "";
     const title = t.title.length > 13 ? t.title.slice(0, 12) + "…" : t.title;
     const badge = direct ? `<circle cx="${p.x + NW - 12}" cy="${p.y + 12}" r="4.5" fill="#0f9d8f"><title>需求直接关联</title></circle>` : "";
-    return `<g class="node" data-task="${t.task_id}" opacity="${done ? .55 : 1}">
-      <rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="#fff" stroke="${stroke}" ${dash} stroke-width="${strokeWidth}"/>
+    return `<g class="node" data-task="${t.task_id}" opacity="${done && !heat ? .55 : 1}">
+      <rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="${hf.fill}" stroke="${stroke}" ${dash} stroke-width="${strokeWidth}"/>
       <rect x="${p.x}" y="${p.y}" width="4" height="${NH}" rx="2" fill="${color}"/>
-      <text x="${p.x + 14}" y="${p.y + 19}" font-size="12" fill="#8994a7" font-family="monospace">${esc(t.task_id)} · ${KIND_ZH[t.kind] || t.kind}</text>
-      <text x="${p.x + 14}" y="${p.y + 40}" font-size="14" fill="#1a1e24">${esc(title)}</text>
-      <text x="${p.x + 14}" y="${p.y + NH - 9}" font-size="11.5" text-anchor="start" fill="#8994a7">${esc(t.estimate_days)}d · ${esc(t.suggested_role)}${downstream ? " · 被依赖" : ""}</text>
+      <text x="${p.x + 14}" y="${p.y + 19}" font-size="12" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}" font-family="monospace">${esc(t.task_id)} · ${KIND_ZH[t.kind] || t.kind}</text>
+      <text x="${p.x + 14}" y="${p.y + 40}" font-size="14" fill="${hf.text}">${esc(title)}</text>
+      <text x="${p.x + 14}" y="${p.y + NH - 9}" font-size="11.5" text-anchor="start" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}">${esc(t.estimate_days)}d · ${esc(t.suggested_role)}${downstream ? " · 被依赖" : ""}</text>
       ${badge}
     </g>`;
   }).join("");
@@ -1986,15 +2010,289 @@ function renderRunMetrics(review) {
     "<div class=\"metric wide\"><span>偏差结论</span><b>" + esc(dev.note || "—") + "</b></div>";
 }
 
+/* ---------------- M3 可视化：Span 瀑布 / 甘特双条 / DAG 热力 ---------------- */
+const STAGE_COLOR = {idea:"#7c5cff", converge:"#5b8def", discussion:"#5b8def", parse:"#0f9d8f", decompose:"#2f6fed", quality:"#8a6d3b", orchestrate:"#c2761b", execute:"#3a7d44", replan:"#d64541", chat:"#0f9d8f"};
+const STAGE_ZH = {idea:"想法生成", converge:"二轮收敛", discussion:"多体讨论", parse:"规格解析", decompose:"任务分解", quality:"质量校验", orchestrate:"任务编排", execute:"执行推进", replan:"动态重排", chat:"项目问答"};
+const ACTOR_ZH = {system:"系统", human:"人工", "spec-parser":"解析器", "pm-agent":"PM", orchestrator:"编排器", executor:"执行器", quality:"质检"};
+
+function fmtDur(ms) {
+  ms = Number(ms) || 0;
+  if (ms >= 60000) return (ms / 60000).toFixed(1) + "分";
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + "s";
+  return Math.max(1, Math.round(ms)) + "ms";
+}
+
+function renderRunViz(data) {
+  const box = $("#runViz");
+  if (!box) return;
+  const evs = data.events || [];
+  if (!evs.length) { box.innerHTML = "<div class=\"hint\">这条记录没有事件，无法渲染可视化。</div>"; return; }
+  box.innerHTML = buildWaterfall(evs) + buildGantt(data.plan_detail, data.tasks_detail, evs);
+}
+
+/* --- Span 瀑布图：stage.start/end 配对成区间，深度=嵌套层数，闸门=竖线 --- */
+function buildWaterfall(events) {
+  const t0 = Date.parse((events[0] || {}).ts || "");
+  if (isNaN(t0)) return `<div class="viz-card"><h5>阶段瀑布图</h5><div class="viz-hint">事件缺少时间戳，无法渲染。</div></div>`;
+  const open = new Map(), spans = [], stack = [], lastStart = new Map(), gates = [];
+  let endTs = t0;
+  for (const e of events) {
+    const ts = Date.parse(e.ts || "");
+    if (isNaN(ts)) continue;
+    endTs = Math.max(endTs, ts);
+    const key = e.span_id || e.stage || "";
+    if (e.type === "stage.start") {
+      const item = {start: ts, stage: e.stage || "", actor: e.actor || "", depth: stack.length, key};
+      open.set(key, item);
+      stack.push(key);
+      lastStart.set(e.stage, key);
+    } else if (e.type === "stage.end") {
+      const k = e.span_id || lastStart.get(e.stage) || e.stage;
+      const item = open.get(k);
+      if (item) {
+        item.end = ts;
+        item.status = e.status || "ok";
+        spans.push(item);
+        open.delete(k);
+      }
+      const si = stack.lastIndexOf(k);
+      if (si >= 0) stack.splice(si, 1);
+    } else if (e.type === "gate.pass") {
+      gates.push({ts, label: (e.data || {}).gate || "闸门"});
+    } else if (e.type === "replan.done") {
+      gates.push({ts, label: "重排", replan: true});
+    }
+  }
+  for (const item of open.values()) { item.end = endTs; item.status = "running"; spans.push(item); }
+  spans.sort((a, b) => a.start - b.start || a.depth - b.depth);
+  if (!spans.length) return `<div class="viz-card"><h5>阶段瀑布图</h5><div class="viz-hint">这条运行没有 Span 区间（可能只有人工事件）。</div></div>`;
+
+  const total = Math.max(1, endTs - t0);
+  const LW = 150, PW = 560, ROW = 24, TOP = 26, W = LW + PW + 14;
+  const H = TOP + spans.length * ROW + 10;
+  const x = ts => LW + Math.max(0, (ts - t0) / total) * PW;
+  const ticks = [0, .25, .5, .75, 1].map(r =>
+    `<line x1="${LW + r * PW}" y1="${TOP - 6}" x2="${LW + r * PW}" y2="${H - 6}" stroke="#eef1f6"/>
+     <text x="${LW + r * PW}" y="${TOP - 10}" font-size="10" text-anchor="${r ? "middle" : "start"}" fill="#8994a7">${fmtDur(total * r)}</text>`).join("");
+  const gateMarks = gates.map(g => {
+    const gx = x(g.ts);
+    return `<line x1="${gx}" y1="${TOP - 4}" x2="${gx}" y2="${H - 6}" stroke="${g.replan ? "#d64541" : "#b45309"}" stroke-dasharray="3 3" opacity=".7"/>
+      <text x="${gx + 3}" y="${TOP - 4}" font-size="9.5" fill="${g.replan ? "#d64541" : "#b45309"}">${esc(g.label)}</text>`;
+  }).join("");
+  const rows = spans.map((s, i) => {
+    const y = TOP + i * ROW + 4;
+    const bx = x(s.start), bw = Math.max(3, x(s.end) - bx);
+    const color = STAGE_COLOR[s.stage] || "#64748b";
+    const label = (STAGE_ZH[s.stage] || s.stage || "?") + " · " + (ACTOR_ZH[s.actor] || s.actor || "");
+    const indent = "│ ".repeat(Math.min(s.depth, 3));
+    const err = s.status === "error";
+    const run = s.status === "running";
+    return `<text x="${LW - 8}" y="${y + 11}" font-size="10.5" text-anchor="end" fill="${err ? "#a33d3d" : "#3c4a63"}" font-family="monospace">${esc((indent + label).slice(0, 22))}</text>
+      <rect x="${bx}" y="${y}" width="${bw}" height="14" rx="3" fill="${color}" opacity="${run ? .55 : .92}" ${err ? `stroke="#dc2626" stroke-width="1.5"` : ""}>
+        <title>${esc(label)}　${fmtDur(bw / PW * total)}${err ? "　异常" : ""}${run ? "　未结束" : ""}</title>
+      </rect>
+      <text x="${bx + bw + 4}" y="${y + 11}" font-size="9.5" fill="#8994a7">${fmtDur(bw / PW * total)}</text>`;
+  }).join("");
+  return `<div class="viz-card"><h5>阶段瀑布图<span class="sub">Span 区间按真实时间轴展开；缩进 = 嵌套层级；虚线 = 人工闸门 / 重排</span></h5>
+    <div class="viz-scroll"><svg class="wf" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      ${ticks}${gateMarks}${rows}
+    </svg></div></div>`;
+}
+
+/* --- 甘特双条：每个批次上条=计划窗口（人日口径），下条=实际窗口（事件时间口径） --- */
+function buildGantt(planDetail, tasksDetail, events) {
+  const tasks = tasksDetail || [];
+  const byId = Object.fromEntries(tasks.map(t => [t.task_id, t]));
+  const batches = (planDetail && planDetail.batches) || [];
+  if (!batches.length) {
+    return `<div class="viz-card"><h5>计划 vs 实际 · 甘特双条</h5><div class="viz-hint">这条运行没有计划产物（可能只走了想法→规格），无法渲染甘特。</div></div>`;
+  }
+  // 计划窗口：批次宽度 = 批内最大人日（并行任务共用窗口），起点 = 前序批次宽度之和
+  const planWins = [];
+  let acc = 0;
+  for (const b of batches) {
+    const ids = b.task_ids || [];
+    const width = Math.max(0.5, ...ids.map(id => Number((byId[id] || {}).estimate_days) || 1));
+    planWins.push({index: b.batch_index, ids, start: acc, width});
+    acc += width;
+  }
+  const planTotal = acc || 1;
+  // 实际窗口：task.start → task.done/fail，按批次聚合
+  const stMap = new Map(), enMap = new Map();
+  for (const e of events) {
+    const d = e.data || {};
+    if (!d.task_id) continue;
+    const ts = Date.parse(e.ts || "");
+    if (isNaN(ts)) continue;
+    if (e.type === "task.start") stMap.set(d.task_id, {ts, batch: d.batch});
+    if (e.type === "task.done" || e.type === "task.fail") enMap.set(d.task_id, {ts, fail: e.type === "task.fail"});
+  }
+  const actByBatch = new Map();
+  for (const [tid, s] of stMap) {
+    const en = enMap.get(tid);
+    const slot = actByBatch.get(s.batch) || {start: Infinity, end: 0, tasks: []};
+    slot.start = Math.min(slot.start, s.ts);
+    if (en) { slot.end = Math.max(slot.end, en.ts); slot.tasks.push({tid, fail: en.fail, start: s.ts, end: en.ts}); }
+    else slot.tasks.push({tid, pending: true, start: s.ts});
+    actByBatch.set(s.batch, slot);
+  }
+  const actList = [...actByBatch.entries()].filter(([, w]) => w.end > w.start).sort((a, b) => a[0] - b[0]);
+  const actStart = actList.length ? actList[0][1].start : 0;
+  const actTotal = actList.length ? actList[actList.length - 1][1].end - actStart : 0;
+
+  const LW = 150, PW = 560, W = LW + PW + 14;
+  const BAR = 15, GAP = 8, ROW = BAR * 2 + GAP + 12, TOP = 30;
+  const hasAct = actTotal > 0;
+  const H = TOP + planWins.length * ROW + (hasAct ? 30 : 12);
+  const rows = planWins.map((w, i) => {
+    const y1 = TOP + i * ROW, y2 = y1 + BAR + 4;
+    // 计划条：段宽按人日占比
+    const px = LW + (w.start / planTotal) * PW;
+    const pw = Math.max(4, (w.width / planTotal) * PW);
+    const sum = w.ids.reduce((s, id) => s + (Number((byId[id] || {}).estimate_days) || 1), 0) || 1;
+    let cx = px;
+    const planSegs = w.ids.map(id => {
+      const t = byId[id] || {};
+      const sw = Math.max(2, ((Number(t.estimate_days) || 1) / sum) * pw);
+      const seg = `<rect x="${cx}" y="${y1}" width="${sw - 1}" height="${BAR}" rx="2.5" fill="${KIND_COLOR[t.kind] || "#94a3b8"}" opacity=".85">
+          <title>计划 · ${esc(id)} ${esc(t.title || "")}　${esc(t.estimate_days || "?")} 人日</title></rect>`;
+      cx += sw;
+      return seg;
+    }).join("");
+    // 实际条：有事件才画；段宽均分（同批并行），失败段红色
+    const aw = actByBatch.get(w.index);
+    let actSegs = "", actNote = "";
+    if (aw && aw.end > aw.start) {
+      const ax = LW + ((aw.start - actStart) / actTotal) * PW;
+      const awd = Math.max(4, ((aw.end - aw.start) / actTotal) * PW);
+      const segW = Math.max(3, awd / Math.max(1, aw.tasks.length));
+      let ax2 = ax;
+      actSegs = aw.tasks.map(tk => {
+        const t = byId[tk.tid] || {};
+        const seg = `<rect x="${ax2}" y="${y2}" width="${Math.max(2, segW - 1)}" height="${BAR}" rx="2.5" fill="${tk.fail ? "#dc2626" : tk.pending ? "#cbd5e1" : KIND_COLOR[t.kind] || "#3a7d44"}" opacity="${tk.fail ? 1 : .9}">
+            <title>实际 · ${esc(tk.tid)} ${esc(t.title || "")}　${tk.fail ? "失败" : tk.pending ? "未结束" : fmtDur(tk.end - tk.start)}</title></rect>`;
+        ax2 += segW;
+        return seg;
+      }).join("");
+      actNote = `<text x="${ax + awd + 5}" y="${y2 + BAR - 3}" font-size="9.5" fill="#8994a7">实际 ${fmtDur(aw.end - aw.start)}</text>`;
+    }
+    return `<text x="${LW - 8}" y="${y1 + BAR / 2 + 4}" font-size="10.5" text-anchor="end" fill="#3c4a63">第 ${w.index} 批 · ${w.ids.length} 任务</text>
+      <text x="${LW - 8}" y="${y2 + BAR / 2 + 3}" font-size="9.5" text-anchor="end" fill="#8994a7">计划 / 实际</text>
+      ${planSegs}<rect x="${px}" y="${y1}" width="${pw}" height="${BAR}" rx="3" fill="none" stroke="#d9e0ec"/>
+      ${actSegs}${actNote}`;
+  }).join("");
+  const axis = hasAct
+    ? `<text x="${LW}" y="${H - 6}" font-size="10" fill="#8994a7">下条时间轴：0 → 实际总窗口 ${fmtDur(actTotal)}（与上条人日口径不同，只对比形状与顺序）</text>`
+    : `<text x="${LW}" y="${H - 6}" font-size="10" fill="#8994a7">这条运行没有执行事件（task.start/done），下条留空；上条为计划口径（人日）。</text>`;
+  return `<div class="viz-card"><h5>计划 vs 实际 · 甘特双条<span class="sub">每批两条：上=计划窗口（段宽∝人日），下=真实执行（失败标红）</span></h5>
+    <div class="viz-scroll"><svg class="gantt" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      ${rows}${axis}
+    </svg></div>
+    <div class="legend">${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}<span><i style="background:#dc2626"></i>失败</span><span><i style="background:#cbd5e1"></i>未结束</span></div></div>`;
+}
+
+/* --- DAG 热力：effort=人日梯度，downstream=被依赖数梯度，run=执行状态离散色 --- */
+function heatColor(v, max) {
+  const t = max > 0 ? Math.min(1, v / max) : 0;
+  const lerp = (a, b, r) => Math.round(a + (b - a) * r);
+  const mix = (c1, c2, r) => `rgb(${lerp(c1[0], c2[0], r)},${lerp(c1[1], c2[1], r)},${lerp(c1[2], c2[2], r)})`;
+  return t < .5 ? mix([241, 245, 249], [252, 211, 77], t * 2) : mix([252, 211, 77], [220, 38, 38], (t - .5) * 2);
+}
+
+function dagHeatData(tasks) {
+  const mode = state.heatMode || "off";
+  if (mode === "off") return null;
+  if (mode === "effort") {
+    const vals = {};
+    let max = 0;
+    tasks.forEach(t => { vals[t.task_id] = Number(t.estimate_days) || .5; max = Math.max(max, vals[t.task_id]); });
+    return {mode, title: "工作量（人日）", vals, max, discrete: false};
+  }
+  if (mode === "downstream") {
+    const vals = {};
+    let max = 0;
+    tasks.forEach(t => { vals[t.task_id] = 0; });
+    tasks.forEach(t => (t.depends_on || []).forEach(d => { if (vals[d] != null) vals[d]++; }));
+    Object.values(vals).forEach(v => { max = Math.max(max, v); });
+    return {mode, title: "被依赖数（下游影响面）", vals, max, discrete: false};
+  }
+  // run：来自当前运行的事件缓存
+  const evs = state.runEventsCache || [];
+  if (!evs.length) return null;
+  const failed = new Set(), retried = new Set(), done = new Set(), started = new Set();
+  for (const e of evs) {
+    const tid = (e.data || {}).task_id;
+    if (!tid) continue;
+    if (e.type === "task.fail") failed.add(tid);
+    if (e.type === "task.retry") retried.add(tid);
+    if (e.type === "task.done") done.add(tid);
+    if (e.type === "task.start") started.add(tid);
+  }
+  return {mode: "run", title: "执行状态", discrete: true, failed, retried, done, started};
+}
+
+function heatNodeFill(heat, tid) {
+  if (!heat) return {fill: "#fff", text: "#1a1e24"};
+  if (heat.discrete) {
+    if (heat.failed.has(tid)) return {fill: "#dc2626", text: "#fff"};
+    if (heat.retried.has(tid)) return {fill: "#f59e0b", text: "#fff"};
+    if (heat.done.has(tid)) return {fill: "#d1e7dd", text: "#1a1e24"};
+    if (heat.started.has(tid)) return {fill: "#fef3c7", text: "#1a1e24"};
+    return {fill: "#f1f5f9", text: "#1a1e24"};
+  }
+  const v = heat.vals[tid] || 0;
+  return {fill: heatColor(v, heat.max), text: v / (heat.max || 1) > .55 ? "#fff" : "#1a1e24"};
+}
+
+function heatLegend(heat) {
+  if (!heat) return `<span>热力关闭：节点按任务类型着色。</span>`;
+  if (heat.discrete) {
+    return `<span><i style="background:#dc2626"></i>失败</span><span><i style="background:#f59e0b"></i>返工过</span><span><i style="background:#d1e7dd"></i>已完成</span><span><i style="background:#fef3c7"></i>执行中</span><span><i style="background:#f1f5f9"></i>未执行</span>`;
+  }
+  return `<span>${esc(heat.title)}</span><span class="bar"></span><span>0 → ${heat.max}</span>`;
+}
+
+async function setHeatMode(mode) {
+  if (mode === "run" && !(state.runEventsCache || []).length) {
+    if (!state.runId) {
+      logEvent("warn", "heat", "跳过", "本次会话还没有运行记录：先「演练推进」或「注入失败→动态重排」，再看重叠热力");
+      mode = "off";
+    } else {
+      try {
+        const data = await api("/api/run?id=" + encodeURIComponent(state.runId));
+        state.runEventsCache = data.events || [];
+      } catch (e) {
+        logEvent("error", "heat", "失败", e.message);
+        mode = "off";
+      }
+    }
+  }
+  state.heatMode = mode;
+  renderDagOnly();
+}
+
+function renderDagOnly() {
+  const box = $("#dagBox");
+  if (!box || !state.plan) return;
+  const byId = Object.fromEntries(state.tasks.map(t => [t.task_id, t]));
+  const heat = dagHeatData(state.tasks);
+  box.innerHTML = renderDag(state.tasks, state.plan, byId, new Set(state.plan.critical_path || []));
+  const leg = $("#heatLegendBox");
+  if (leg) leg.innerHTML = heatLegend(heat);
+  box.querySelectorAll("[data-task]").forEach(el => el.onclick = () => showTaskDetail(el.dataset.task));
+}
+
 async function openRunReview(runId) {
   const sel = $("#runSelect");
   const id = runId || (sel && sel.value);
   if (!id) { logEvent("warn", "review", "跳过", "先选一条运行记录"); return; }
   try {
-    const data = await api("/api/review?id=" + encodeURIComponent(id));
+    // /api/run = /api/review + 事件流 + 计划/任务产物明细（甘特双条与热力的数据源）
+    const data = await api("/api/run?id=" + encodeURIComponent(id));
     if (!data.ok) { logEvent("error", "review", "失败", data.error || "运行记录不存在"); return; }
     lastReview = data;
     renderRunMetrics(data);
+    renderRunViz(data);
     const pre = $("#runReport");
     pre.textContent = data.markdown || "";
     pre.hidden = false;
@@ -2058,7 +2356,7 @@ async function simulateRun() {
       }
     }, i * 45);
   });
-  if (data.run_id) { state.runId = data.run_id; setTimeout(loadRuns, 800); }
+  if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; setTimeout(loadRuns, 800); }
 }
 
 async function injectFailAndReplan() {
@@ -2083,7 +2381,7 @@ async function injectFailAndReplan() {
     };
     if (state.runId) replanPayload.run_id = state.runId;
     const data = await api("/api/replan", replanPayload);
-    if (data.run_id) state.runId = data.run_id;
+    if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
     if (!data.ok) { logEvent("error", "replan", "失败", data.error || "未知错误"); return; }
     applyResult(data, true);
     switchTab("plan");

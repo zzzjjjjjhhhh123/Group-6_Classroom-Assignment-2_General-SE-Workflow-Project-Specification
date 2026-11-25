@@ -176,6 +176,39 @@ def _attach_run(run_id):
         return None, rid
 
 
+def _run_artifacts(run_id: str) -> dict:
+    """读取一次运行的产物：最新版计划 + 任务清单（甘特双条 / DAG 热力的数据源）。
+
+    产物由 pipeline 落在 run 目录 artifacts/ 下；读不到就返回空 dict，
+    前端拿到空值时只画计划口径，不报错。
+    """
+    try:
+        meta = load_run(ROOT, run_id)
+    except FileNotFoundError:
+        return {}
+    art_dir = os.path.join(meta.get("dir") or "", "artifacts")
+    out: dict = {}
+    if os.path.isdir(art_dir):
+        plans = sorted(
+            (n for n in os.listdir(art_dir) if re.fullmatch(r"plan_v\d+\.json", n)),
+            key=lambda n: int(re.findall(r"\d+", n)[0]),
+        )
+        if plans:
+            out["plan_detail"] = _read_json_file(os.path.join(art_dir, plans[-1]))
+        tasks_path = os.path.join(art_dir, "tasks.json")
+        if os.path.isfile(tasks_path):
+            out["tasks_detail"] = _read_json_file(tasks_path)
+    return out
+
+
+def _read_json_file(path: str):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def _review_payload(run_id: str) -> dict:
     """把一次运行翻译成指标 + 偏差 + 归因 + 建议 + Markdown 报告。"""
     meta = load_run(ROOT, run_id)
@@ -434,6 +467,7 @@ class Handler(BaseHTTPRequestHandler):
                 events = read_events(ROOT, run_id)
                 review["ok"] = True
                 review["events"] = events[-300:]
+                review.update(_run_artifacts(run_id))
                 return self._json(review)
             if path == "/api/review":
                 run_id = (query.get("id") or [""])[0].strip()

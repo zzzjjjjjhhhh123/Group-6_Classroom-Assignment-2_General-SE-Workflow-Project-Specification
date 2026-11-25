@@ -90,6 +90,7 @@ JSON 对象支持 `product`、`goal`、`modules`（模块含 `name` 和 `require
 13. **可观测底座（Run / Span / Event）**：每次执行是一个 `run`，阶段是 `span`，过程是严格递增的 `event`；事件只追加不修改，落 `projects/<id>/runs/<run_id>/{run.json, events.jsonl, artifacts/}`，零数据库依赖。埋点覆盖想法、收敛、解析、分解、质量、编排、执行、重排与人工决策九类，`seq` 连续可回放。
 14. **复盘能力（指标 / 偏差 / 归因 / 建议）**：任一历史 run 可一键生成复盘报告——阶段耗时瀑布、模型与人工占比、计划 vs 实际偏差表（批次/任务/失败/重排）、四类归因、可直接执行的改进建议，并可导出 Markdown。界面“运行与复盘”页支持选择记录、查看报告、回放到事件流。
 15. **人工等待被量化**：闸门确认（G1 想法确认 / G3 计划审批 / G4 失败处置）的等待时长随 `gate.pass` 事件记录；当等待超过运行时长时，归因会明确写出“流程实际周期由人决定”，而不是把人的时间吞进总耗时。
+16. **三视图可视化（同一份 Run 数据）**：① Span 瀑布图——阶段区间按真实时间轴展开，缩进表示嵌套层级，人工闸门与重排用虚线标在时间轴上；② 甘特双条——每个批次上条为计划窗口（段宽∝人日），下条为真实执行窗口（来自 task.start/done/fail 事件），失败标红、未结束标灰；③ DAG 热力——依赖图可切换“工作量 / 被依赖数 / 执行状态”三种热力着色，执行状态来自当前 run 的事件缓存（失败红、返工橙、完成绿）。三者在复盘页与编排页共享同一份事件流，无第三方图表库。
 
 ## 可配置项
 
@@ -123,7 +124,7 @@ se-workflow/
 ├─ web/index.html    单页可视化（原生 JS，自绘 SVG 依赖图 + 运行与复盘页）
 ├─ docs/            可观测框架设计（六层结构、事件规范、分工、里程碑）
 ├─ examples/         三份不同产品的样例设计规格
-└─ tests/            49 条自测（python -m unittest discover -s tests -v）
+└─ tests/            51 条自测（python -m unittest discover -s tests -v）
 ```
 
 ## 接口
@@ -137,7 +138,7 @@ se-workflow/
 | POST | `/api/simulate` | `{tasks, plan, fail_task_ids?, run_id?}` → 演练推进的状态事件（同时写入 Run Store） |
 | POST | `/api/replan` | `{spec, tasks, plan, failed_task_ids, done_task_ids, orchestrate, run_id?}` → 动态重排 + 计划差异（续写同一 run） |
 | GET | `/api/runs?project_id=&limit=` | 运行记录列表（新→旧；不传 project_id 则跨项目列出） |
-| GET | `/api/run?id=` | 单次运行：元信息 + 事件流（最近 300 条）+ 指标 + 偏差 + 归因 + 建议 |
+| GET | `/api/run?id=` | 单次运行：元信息 + 事件流（最近 300 条）+ 指标 + 偏差 + 归因 + 建议 + `plan_detail`/`tasks_detail`（瀑布/甘特/热力的数据源） |
 | GET | `/api/review?id=` | 同上，另含可直接交付的 Markdown 复盘报告 |
 | POST | `/api/run/event` | `{run_id, type, stage, actor, data, finish?}` → 人工事件入观测（`human.* / gate.* / task.* / anomaly`） |
 | GET | `/api/projects` `/api/project?id=` | 项目列表 / 项目资料、聊天历史与链路追踪（`traces`） |
