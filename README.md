@@ -94,6 +94,8 @@ JSON 对象支持 `product`、`goal`、`modules`（模块含 `name` 和 `require
 16a. **编排页信息架构（v2）**：从 7 张垂直堆叠卡片重排为「概览 hero + 双栏」——顶部一行 KPI（任务 / 批次 / 并行 / 人日 / 关键路径 / 阻塞）+ 演练与注入失败按钮；左栏专注依赖图（工具条为三组分段控件：按类型/批次/单任务 × 迂回/纵向/横向 × 全部/仅关键，另加热力下拉）；右栏放执行批次（紧凑编号列表，任务 chip 带运行态着色）与关键路径竖链；次要信息（未进入批次、编排依据）收进默认折叠区。任务详情改为右侧滑出抽屉（含影响面与“模拟它未完成”入口），不再把页面越点越长。
 17. **项目类型模板（可定制流程）**：需求输入区可选四种项目模板——网页应用（默认全流程）、小程序（上架必评审，编码→测试→评审闭环 + 发布闸门）、后端/API 服务（契约优先、无前端角色、关键路径优先）、数据分析（轻流程：跳过二轮收敛、不开联调/评审）。模板改变的是**真实阶段序列**（任务多寡、评审任务有无、收敛轮次），不是标签；显式传参仍可覆盖模板默认值（模板打底，人说了算）；模板快照写入 run 记录，旧 run 可复现当时流程。新增项目类型只需在 `templates/` 放一个 JSON，不改代码。
 18. **失败会传导，不是静态图**：演练注入失败后，引擎不会把下游照常标成“完成”——前置失败/已被阻塞的任务一律产出 `task.block` 事件（注明在等谁返工），只有真正可执行的任务才会 done。界面图上是三条真实状态：失败任务红字“未完成”、它的整条传递下游琥珀色“阻塞”、已完成任务变绿并压暗；图上方运行态条显示「已完成 / 未完成 / 阻塞 / 重排次数」。重排时已完成任务不再排期、失败任务回到较早批次返工、剩余任务重新分批（实测 24 任务注入 1 处失败 → 4 完成、18 阻塞、重排后 18 条任务批次变化），差异文案区分“已完成不再排期”与“转为阻塞”。点任意任务可看「它不完成会阻塞谁」并一键模拟该任务失败重排。
+19. **覆盖缺口分级呈现（fail-visible）**：分解完成后自动做覆盖分级校验——需求条目完全未被任务映射 → Error；仅由待确认任务支撑、疑似重复、缺交付物/验收标准、整体验收条件无任务认领 → Warning。缺口不会静默漏过去：计划照常生成（课堂演示不被单条缺口卡死），但红色告警条置顶列出缺口与建议（重新分解/手动补任务并标注出处），事件流同步记 `anomaly`；而“无出处却看起来已确认”的任务另有 fail-closed 硬降级兑底。两者合起来回答“你怎么证明计划是完整的”。
+20. **计划可导出（Markdown WBS + Mermaid）**：编排页一键导出 `wbs.md`（任务总览表 + 按批次任务卡：出处/交付物/验收/依赖/编排依据）和 `plan-flow.mmd`（Mermaid flowchart：按批次 subgraph、依赖实线、按任务类型着色），都是纯文本，可直接贴进文档 / PR / 答辩材料，不需要截图。
 
 ## 可配置项
 
@@ -127,10 +129,11 @@ se-workflow/
 ├─ metrics.py       复盘分析：指标聚合、计划偏差、耗时归因、改进建议、Markdown 报告
 ├─ templates.py      项目类型模板加载（M4 可定制：四种内置模板，JSON 声明式）
 ├─ templates/        四类项目模板 JSON（网页应用 / 小程序 / 后端服务 / 数据分析）
+├─ export.py         计划导出：Markdown WBS + Mermaid 流程图（纯文本，可直接进文档/PR）
 ├─ web/index.html    单页可视化（原生 JS，自绘 SVG 依赖图 + 运行与复盘页）
-├─ docs/            可观测框架设计（六层结构、事件规范、分工、里程碑）
+├─ docs/            设计文档：可观测框架设计、SPEC.md（四层形式化规格）、DESIGN-ALIGNMENT.md（设计↔实现映射）、CHECKLIST.md（增量交付清单）
 ├─ examples/         三份不同产品的样例设计规格
-└─ tests/            60 条自测（python -m unittest discover -s tests -v）
+└─ tests/            68 条自测（python -m unittest discover -s tests -v）
 ```
 
 ## 接口
@@ -146,6 +149,7 @@ se-workflow/
 | GET | `/api/runs?project_id=&limit=` | 运行记录列表（新→旧；不传 project_id 则跨项目列出） |
 | GET | `/api/run?id=` | 单次运行：元信息 + 事件流（最近 300 条）+ 指标 + 偏差 + 归因 + 建议 + `plan_detail`/`tasks_detail`（瀑布/甘特/热力的数据源） |
 | GET | `/api/templates` | 项目类型模板列表（含分解/编排默认值、阶段开关、闸门） |
+| POST | `/api/export` | `{spec, tasks, plan}` → `{wbs_md, mermaid}`：Markdown WBS + Mermaid 流程图文本，前端一键下载 |
 | GET | `/api/review?id=` | 同上，另含可直接交付的 Markdown 复盘报告 |
 | POST | `/api/run/event` | `{run_id, type, stage, actor, data, finish?}` → 人工事件入观测（`human.* / gate.* / task.* / anomaly`） |
 | GET | `/api/projects` `/api/project?id=` | 项目列表 / 项目资料、聊天历史与链路追踪（`traces`） |
@@ -164,6 +168,15 @@ se-workflow/
 ```
 
 红蓝评审、PRD 会签、门禁等属于完整流程的其他分段，本原型只把它们当作后续扩展点。
+
+## 设计文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/SPEC.md](./docs/SPEC.md) | 四层形式化技术规格：边界、契约层/智能层/编排层/观测层、关键决策记录 |
+| [docs/DESIGN-ALIGNMENT.md](./docs/DESIGN-ALIGNMENT.md) | 设计维度 ↔ 实现映射矩阵，逐项可核对，含有意取舍 |
+| [docs/CHECKLIST.md](./docs/CHECKLIST.md) | 增量交付清单：15 个可演示闭环 + 验收方式 + 后续候选 |
+| [docs/observability-framework-design.md](./docs/observability-framework-design.md) | 可观测框架设计（六层结构、事件规范、分工、里程碑） |
 
 ## 已知限制
 

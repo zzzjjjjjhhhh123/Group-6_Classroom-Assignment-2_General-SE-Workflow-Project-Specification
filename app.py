@@ -48,6 +48,7 @@ from idea_to_spec import (
 from llm import LLMError
 from spec_parser import parse_spec
 import metrics
+import export
 from observability import RunRecorder, list_all_runs, list_runs, load_run, open_span, read_events
 from templates import get_template, list_templates, template_snapshot
 
@@ -698,6 +699,14 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("finish"):
                     _finish_run(rec, "ok")
                 return self._json({"ok": True, "seq": ev.get("seq"), "run_id": run_id})
+
+            if path == "/api/export":
+                # 计划导出：Markdown WBS + Mermaid 流程图（可直接贴进文档/PR/答辩材料）
+                tasks = body.get("tasks")
+                if not isinstance(tasks, list) or not tasks:
+                    return self._json({"ok": False, "error": "没有可导出的任务"}, 400)
+                data = export.export_all(body.get("spec") or {}, tasks, body.get("plan") or {})
+                return self._json({"ok": True, **data})
 
             if path == "/api/project/workflow":
                 pid = _project_id(body.get("project_id"))

@@ -20,6 +20,7 @@ from contracts import (
     Task,
     WorkflowEvent,
     check_coverage,
+    validate_coverage_gate,
     validate_spec,
     validate_tasks,
 )
@@ -140,6 +141,7 @@ class Pipeline:
         # ---- 质量检查（分工③） ----
         qual_stage = open_span(recorder, "quality", "quality").begin()
         coverage = check_coverage(tasks, spec)
+        validation = validate_coverage_gate(tasks, spec)
         qual_stage.end(coverage_ratio=coverage["coverage_ratio"], executable_coverage_ratio=coverage["executable_coverage_ratio"])
         _emit(recorder, "artifact.produced", stage="quality", actor="quality", data={"kind": "coverage", "count": len(coverage.get("missing_requirements") or []), "quality": coverage})
         if coverage.get("missing_requirements"):
@@ -159,6 +161,28 @@ class Pipeline:
             log.push("quality", "warn", "缺少交付物的任务：" + "、".join(coverage["missing_deliverables"]))
         if coverage["missing_criteria"]:
             log.push("quality", "warn", "缺少验收标准的任务：" + "、".join(coverage["missing_criteria"]))
+        # 覆盖分级校验：Error=覆盖缺口，Warning=质量隐患；fail-visible，不拦计划但必须显式呈现
+        for issue in validation["issues"]:
+            log.push("quality", "error" if issue["level"] == "error" else "warn", issue["message"])
+        if validation["issues"]:
+            _emit(
+                recorder,
+                "anomaly" if validation["error_count"] else "quality.issue",
+                stage="quality",
+                data={
+                    "code": "coverage_gate",
+                    "errors": validation["error_count"],
+                    "warnings": validation["warning_count"],
+                    "issues": validation["issues"][:20],
+                },
+            )
+            log.push(
+                "quality",
+                "error" if validation["error_count"] else "warn",
+                f"覆盖校验{'未通过' if not validation['ok'] else '有提醒'}：{validation['error_count']} 个缺口 / {validation['warning_count']} 个提醒",
+            )
+        else:
+            log.push("quality", "info", "覆盖分级校验通过：需求与整体验收条件均有任务认领")
 
         # ---- 编排 ----
         structure_errors = validate_tasks(tasks, spec)
@@ -206,6 +230,7 @@ class Pipeline:
             "tasks": [t.to_dict() for t in tasks],
             "plan": plan.to_dict(),
             "coverage": coverage,
+            "validation": validation,
             "meta": {**meta, "llm": self.llm_cfg.to_dict(), "decompose_config": dcfg.to_dict(), "orchestrate_config": ocfg.to_dict()},
             "events": _ev(log),
         }

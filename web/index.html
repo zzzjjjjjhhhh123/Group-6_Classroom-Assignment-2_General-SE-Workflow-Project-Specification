@@ -311,6 +311,8 @@
   .stat b{font-size:21px; letter-spacing:-.3px; color:#24324d}
   .stat span{color:#8490a4; font-size:10px}
   .banner{padding:11px 14px; border:1px solid transparent; border-radius:11px; font-size:11.5px}
+  .gate-list{margin:6px 0 0; padding-left:18px}
+  .gate-list li{margin-top:2px; line-height:1.5}
   .banner.info{background:#f0f3ff;border-color:#e3e9ff;color:#445bb5}
   .banner.warn{background:#fff8e9;border-color:#f8ebca;color:#9b6817}
   .banner.err{background:#fff1f1;border-color:#f6dddd;color:#aa3944}
@@ -1314,7 +1316,7 @@ function readOrchestrate() {
 function applyResult(data, keepTab) {
   state.spec = data.spec; state.tasks = data.tasks; state.plan = data.plan;
   if (!keepTab) { state.impactReqId = null; state.failIds = []; state.doneIds = []; state.replanCount = 0; }
-  state.coverage = data.coverage; state.meta = data.meta || state.meta;
+  state.coverage = data.coverage; state.validation = data.validation || null; state.meta = data.meta || state.meta;
   if (data.meta && data.meta.llm) updateLlmBadge(data.meta.llm);
   state.planDiff = data.plan_diff || null;
   state.selected = null;
@@ -1948,6 +1950,7 @@ function renderPlan() {
 
   $("#planBody").innerHTML = `
     ${p.valid ? "" : `<div class="banner err">计划未通过校验，以下问题需先修正：<br>${p.errors.map(esc).join("<br>")}</div>`}
+    ${coverageGateBannerHtml()}
     <section class="card plan-hero">
       <div class="hero-row">
         <div>
@@ -1956,6 +1959,8 @@ function renderPlan() {
           <div class="hero-meta"><b>${esc(strategyLabel(p.strategy))}</b> 策略 · 生成于 ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</div>
         </div>
         <div class="hero-actions">
+          <button id="exportWbsBtn" class="ghost" type="button" title="导出 Markdown WBS，可直接贴进文档/PR">⭳ 导出 WBS</button>
+          <button id="exportMermaidBtn" class="ghost" type="button" title="导出 Mermaid 流程图文本">⭳ Mermaid</button>
           <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
           <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
         </div>
@@ -2086,6 +2091,10 @@ function renderPlan() {
   if (sim) sim.onclick = simulateRun;
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
+  const exWbs = $("#exportWbsBtn");
+  if (exWbs) exWbs.onclick = () => exportPlan("wbs");
+  const exMmd = $("#exportMermaidBtn");
+  if (exMmd) exMmd.onclick = () => exportPlan("mermaid");
   const heatSel = $("#heatMode");
   if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
   const segBind = (sel, key) => {
@@ -2143,6 +2152,37 @@ function blockedByFail(st) {
   st.fail.forEach(f => downstreamSet(f).forEach(x => { if (!st.done.has(x)) out.add(x); }));
   st.fail.forEach(f => out.delete(f));
   return out;
+}
+
+/* 覆盖分级校验告警条：Error=覆盖缺口（红），Warning=质量隐患（琥珀） */
+function coverageGateBannerHtml() {
+  const v = state.validation;
+  if (!v || !v.issues || !v.issues.length) return "";
+  const errs = v.issues.filter(i => i.level === "error");
+  const warns = v.issues.filter(i => i.level === "warning");
+  const row = i => `<li><b>${i.level === "error" ? "缺口" : "提醒"}</b> ${esc(i.message)}</li>`;
+  const cls = errs.length ? "err" : "warn";
+  return `<div class="banner ${cls}"><b>覆盖分级校验${errs.length ? "未通过" : "有提醒"}：${errs.length} 个覆盖缺口 / ${warns.length} 个提醒</b>
+    <ul class="gate-list">${[...errs, ...warns].slice(0, 8).map(row).join("")}</ul>
+    ${errs.length ? "缺口需求建议重新分解（换粒度/模板）或手动补任务并标注出处。" : ""}</div>`;
+}
+
+/* 计划导出：Markdown WBS / Mermaid 流程图，直接下载文件 */
+async function exportPlan(kind) {
+  if (!state.tasks || !state.tasks.length) return;
+  try {
+    const d = await api("/api/export", {spec: state.spec, tasks: state.tasks, plan: state.plan});
+    if (!d.ok) { logEvent("error", "export", "失败", d.error || "导出失败"); return; }
+    const text = kind === "wbs" ? d.wbs_md : d.mermaid;
+    const name = kind === "wbs" ? "wbs.md" : "plan-flow.mmd";
+    const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(a.href);
+    logEvent("info", "export", "导出", `已导出 ${name}（${kind === "wbs" ? "Markdown WBS" : "Mermaid 流程图"}）`);
+  } catch (e) { logEvent("error", "export", "失败", e.message); }
 }
 
 function dynStripHtml() {
@@ -3368,7 +3408,7 @@ function restoreWorkflow(wf) {
 }
 
 function resetWorkflow() {
-  state.spec = null; state.tasks = []; state.plan = null; state.coverage = null; state.meta = null;
+  state.spec = null; state.tasks = []; state.plan = null; state.coverage = null; state.validation = null; state.meta = null;
   state.planDiff = null; state.selected = null; state.impactReqId = null; state.simIndex = -1;
   $("#specText").value = "";
   $("#specEmpty").removeAttribute("style"); $("#specBody").style.display = "none"; $("#specBody").innerHTML = "";
