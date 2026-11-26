@@ -252,10 +252,15 @@
   aside .chip.on{background:#293963; border-color:#687ddc; color:#e8ecff}
   aside .history{font-size:10.5px; color:#b6c0d1; padding:11px 12px; border:1px solid #2d3a51; border-radius:11px; background:rgba(9,17,31,.26)}
   .content{background:var(--bg); grid-template-rows:auto auto minmax(0,1fr) auto}
-  .workflow-config{display:flex;align-items:center;gap:18px;padding:12px 24px;border-bottom:1px solid #e5e9f1;background:#fff}
-  .workflow-config-title{flex:none;min-width:112px}
-  .workflow-config-title b{display:block;color:#34415b;font-size:11.5px}
-  .workflow-config-title span{display:block;margin-top:2px;color:#929bad;font-size:9px;white-space:nowrap}
+  .workflow-config{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:8px 24px;border-bottom:1px solid #e5e9f1;background:#fff}
+  .wf-bar{display:flex;align-items:center;gap:12px;min-width:0}
+  .wf-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid #e3e8f0;background:#fafbfe;color:#34415b;font-size:11px;padding:4px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;flex:none}
+  .wf-toggle:hover{border-color:#b9c4dd;background:#f2f5fb}
+  .wf-caret{color:#7b879b;font-size:9px;transition:transform .15s}
+  .workflow-config.open .wf-caret{transform:rotate(90deg)}
+  .wf-summary{flex:1;min-width:0;color:#929bad;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wf-replan-mini{white-space:nowrap;height:28px;font-size:10.5px;padding:0 12px;flex:none}
+  .wf-body{padding-top:10px}
   .workflow-config-grid{display:grid;grid-template-columns:repeat(4,minmax(104px,1fr));gap:10px 14px;flex:1;min-width:0}
   .workflow-config-field{display:flex;align-items:center;gap:8px;min-width:0}
   .workflow-config-field label{flex:none;color:#7b879b;font-size:10px;white-space:nowrap}
@@ -508,9 +513,8 @@
     .brand span{display:none}.steps{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
     main{grid-template-columns:1fr;min-height:calc(100vh - 62px)}
     .content{min-height:70vh;grid-template-rows:auto auto minmax(0,1fr) auto}
-    .workflow-config{align-items:stretch;flex-direction:column;gap:10px;padding:12px}
-    .workflow-config-title{display:flex;align-items:baseline;gap:9px}
-    .workflow-config-title span{margin-top:0}
+    .workflow-config{align-items:stretch;flex-direction:column;gap:0;padding:10px}
+    .wf-bar{flex-wrap:wrap}
     .workflow-config-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
     .workflow-config-field{align-items:flex-start;flex-direction:column;gap:4px}
     .workflow-config-field select,.workflow-config-field input{height:34px}
@@ -536,10 +540,10 @@
   .brand b{font-size:16px}.brand span{font-size:13px}
   .steps{gap:8px}.step{font-size:12.5px;padding:7px 12px}.step i{width:20px;height:20px;font-size:11px}
   .badge-llm{font-size:11.5px;padding:6px 11px}
-  .workflow-config{gap:20px;padding:15px 28px}
-  .workflow-config-title{min-width:138px}
-  .workflow-config-title b{font-size:13px}
-  .workflow-config-title span{font-size:11px;line-height:1.45}
+  .workflow-config{gap:0;padding:9px 28px}
+  .wf-toggle{font-size:12px;padding:5px 11px}
+  .wf-summary{font-size:11.5px}
+  .wf-replan-mini{height:30px;font-size:11.5px}
   .workflow-config-grid{gap:13px}
   .workflow-config-field{gap:9px}
   .workflow-config-field label{font-size:11.5px}
@@ -603,9 +607,7 @@
   .ev{grid-template-columns:64px 82px minmax(0,1fr);gap:10px}
   button{font-size:12px}
   @media(max-width:1120px){
-    .workflow-config{align-items:flex-start;flex-wrap:wrap}
-    .workflow-config-title{width:100%;display:flex;align-items:baseline;gap:10px}
-    .workflow-config-title span{margin-top:0}
+    .wf-bar{flex-wrap:wrap}
     .workflow-config-grid{flex:1 1 100%}
     .workflow-config-action{width:100%;justify-content:space-between}
   }
@@ -642,10 +644,9 @@
   .brand b{font-size:18px}.brand span{font-size:14px}
   .steps{gap:10px}.step{font-size:14px;padding:8px 13px}.step i{width:22px;height:22px;font-size:12px}
   .badge-llm{font-size:13px;padding:7px 12px}
-  .workflow-config{gap:22px;padding:17px 30px}
-  .workflow-config-title{min-width:150px}
-  .workflow-config-title b{font-size:15px}
-  .workflow-config-title span{font-size:12.5px}
+  .workflow-config{gap:0;padding:10px 30px}
+  .wf-toggle{font-size:12.5px}
+  .wf-summary{font-size:12px}
   .workflow-config-grid{gap:15px}
   .workflow-config-field{gap:10px}
   .workflow-config-field label{font-size:13px}
@@ -941,9 +942,14 @@
     <div class="sidebar-footer">SE Workflow · 本地工作区</div>
   </aside>
   <div class="content">
-    <div class="workflow-config">
-      <div class="workflow-config-title"><b>工作流配置</b><span>调整分解粒度与任务编排</span></div>
-      <div class="workflow-config-grid">
+    <div class="workflow-config" id="workflowConfig">
+      <div class="wf-bar">
+        <button class="wf-toggle" id="wfToggle" type="button"><span class="wf-caret">▸</span>⚙ 工作流配置</button>
+        <span class="wf-summary" id="wfSummary"></span>
+        <button class="primary wf-replan-mini" id="rePlanMiniBtn" type="button" hidden>重新编排</button>
+      </div>
+      <div class="wf-body" id="wfBody" hidden>
+        <div class="workflow-config-grid">
         <div class="workflow-config-field"><label for="granularity">分解粒度</label><select id="granularity"><option value="coarse">粗（按模块）</option><option value="medium" selected>中（按需求）</option><option value="fine">细（需求 × 层）</option></select></div>
         <div class="workflow-config-field"><label for="strategy">编排策略</label><select id="strategy"></select></div>
         <div class="workflow-config-field"><label for="maxParallel">并行上限</label><input type="number" id="maxParallel" value="3" min="1" max="8"></div>
@@ -951,6 +957,7 @@
         <div class="workflow-config-field"><label for="autoReview">评审任务</label><select id="autoReview"><option value="off" selected>关</option><option value="on">开（编码→测试→评审）</option></select></div>
       </div>
       <div class="workflow-config-action"><span class="hint" id="strategyHint"></span><button class="primary" id="rePlanBtn" disabled>按当前策略重新编排</button></div>
+      </div>
     </div>
     <div class="trace-bar" id="traceBar"></div>
     <div class="tabs">
@@ -1177,7 +1184,26 @@ function updateStrategyHint(list) {
   const v = $("#strategy").value;
   const s = list.find(x => x.key === v);
   $("#strategyHint").textContent = s ? s.desc : "";
+  updateWfSummary();
 }
+
+/* 工作流配置折叠条：默认收起为一行摘要，点开才是完整表单 */
+function updateWfSummary() {
+  const el = $("#wfSummary");
+  if (!el) return;
+  const txt = s => s && s.selectedIndex >= 0 ? s.options[s.selectedIndex].text : "";
+  const parts = [];
+  const gv = txt($("#granularity")); if (gv) parts.push(gv.split("（")[0]);
+  const sv = $("#strategy").value ? txt($("#strategy")) : ""; if (sv) parts.push(sv);
+  parts.push(`并行 ${$("#maxParallel").value || 3}`, `单角色 ${$("#wipLimit").value || 2}`, `评审 ${$("#autoReview").value === "on" ? "开" : "关"}`);
+  el.textContent = parts.join(" · ");
+}
+
+$("#wfToggle").onclick = () => {
+  const open = $("#workflowConfig").classList.toggle("open");
+  $("#wfBody").hidden = !open;
+};
+["granularity", "strategy", "maxParallel", "wipLimit", "autoReview"].forEach(id => $("#" + id).addEventListener("change", updateWfSummary));
 
 /* ---------------- M4 项目类型模板 ---------------- */
 let strategyList = [];
@@ -1211,6 +1237,7 @@ function selectTemplate(key) {
   if (typeof o.per_role_wip_limit === "number") $("#wipLimit").value = o.per_role_wip_limit;
   document.querySelectorAll("#templateChips [data-tpl]").forEach(c => c.classList.toggle("on", c.dataset.tpl === key));
   renderTplHint();
+  updateWfSummary();
   logEvent("info", "template", "切换", `已应用项目模板「${t.name || key}」：配置已按模板预置，提交后阶段序列会真实变化`);
 }
 
@@ -3116,6 +3143,10 @@ $("#ideaChoices").onclick = e => {
 $("#ideaRunBtn").onclick = confirmIdeaDraft;
 $("#runBtn").onclick = () => run(false);
 $("#rePlanBtn").onclick = rePlan;
+$("#rePlanMiniBtn").onclick = rePlan;
+function syncReplanMini() { $("#rePlanMiniBtn").hidden = $("#rePlanBtn").disabled; }
+new MutationObserver(syncReplanMini).observe($("#rePlanBtn"), {attributes: true, attributeFilter: ["disabled"]});
+syncReplanMini();
 $("#clearBtn").onclick = () => { $("#specText").value = ""; };
 $("#loghead").onclick = () => $("#logbar").classList.toggle("collapsed");
 $("#st1").onclick = () => switchTab("spec");
@@ -3307,6 +3338,7 @@ function restoreWorkflow(wf) {
     }
     applyResult({...wf.result, events: []}, true);
     $("#rePlanBtn").disabled = !state.tasks.length;
+    updateWfSummary();
     logEvent("info", "project", "恢复", `已载入「${state.project.name}」上次的工作区（${(wf.result.tasks || []).length} 条任务）`);
   } else {
     resetWorkflow();
