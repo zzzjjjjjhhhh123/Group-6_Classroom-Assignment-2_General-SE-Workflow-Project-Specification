@@ -976,7 +976,7 @@ const state = {
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
   heatMode: "off", runEventsCache: null,
   templateKey: "", templates: [],
-  edgeMode: "all", viewMode: "kind",
+  edgeMode: "all", viewMode: "kind", dagDir: "v",
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1837,6 +1837,10 @@ function renderPlan() {
             <option value="all"${state.edgeMode === "all" ? " selected" : ""}>连线：全部</option>
             <option value="crit"${state.edgeMode === "crit" ? " selected" : ""}>连线：仅关键路径</option>
           </select>
+          <select id="dagDir" class="heat-select">
+            <option value="v"${state.dagDir === "v" ? " selected" : ""}>布局：纵向（上→下）</option>
+            <option value="h"${state.dagDir === "h" ? " selected" : ""}>布局：横向（左→右）</option>
+          </select>
           <select id="heatMode" class="heat-select">
           <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力：关闭</option>
           <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>热力：工作量（人日）</option>
@@ -1914,6 +1918,8 @@ function renderPlan() {
   if (edgeSel) edgeSel.onchange = () => { state.edgeMode = edgeSel.value; renderPlan(); };
   const viewSel = $("#viewMode");
   if (viewSel) viewSel.onchange = () => { state.viewMode = viewSel.value; renderPlan(); };
+  const dirSel = $("#dagDir");
+  if (dirSel) dirSel.onchange = () => { state.dagDir = dirSel.value; renderPlan(); };
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1972,38 +1978,66 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
   };
   keys.forEach(k => gl(k, new Set()));
 
-  // ④ 布局
-  const CW = 248, HEADH = 30, ROWH = 22, PAD = 24, GX = 84, VGAP = 16;
+  // ④ 布局（v=纵向：层从上往下，同层卡片并排；h=横向：层从左到右，同层卡片纵排）
+  const dir = state.dagDir || "v";
+  const CW = 248, HEADH = 30, ROWH = 22, PAD = 24, GAP = 84, VGAP = 16;
   const cols = {};
   groups.forEach(g => (cols[glayer[g.key]] = cols[glayer[g.key]] || []).push(g));
   const maxLv = Math.max(...Object.keys(cols).map(Number));
-  let x = PAD;
-  const colX = {};
-  for (let lv = 1; lv <= maxLv; lv++) { colX[lv] = x; x += CW + GX; }
-  const colH = {};
+  const sizeOf = g => HEADH + g.ids.length * ROWH + 10;
+  const cross = {}; // 同层内卡片的总长（宽度或高度）
   Object.entries(cols).forEach(([lv, gs]) => {
-    colH[lv] = gs.reduce((s, g) => s + HEADH + g.ids.length * ROWH + 10, 0) + (gs.length - 1) * VGAP;
+    cross[lv] = gs.reduce((s, g) => s + sizeOf(g), 0) + (gs.length - 1) * VGAP;
   });
-  const H = Math.max(...Object.values(colH), 80) + PAD * 2;
-  const W = x - GX + PAD;
   const pos = {};
-  Object.entries(cols).forEach(([lv, gs]) => {
-    let y = PAD + (H - PAD * 2 - colH[lv]) / 2;
-    gs.forEach(g => {
-      pos[g.key] = {x: colX[lv], y, h: HEADH + g.ids.length * ROWH + 10};
-      y += pos[g.key].h + VGAP;
+  let W, H;
+  if (dir === "h") {
+    let x = PAD;
+    const colX = {};
+    for (let lv = 1; lv <= maxLv; lv++) { colX[lv] = x; x += CW + GAP; }
+    H = Math.max(...Object.values(cross), 80) + PAD * 2;
+    W = x - GAP + PAD;
+    Object.entries(cols).forEach(([lv, gs]) => {
+      let y = PAD + (H - PAD * 2 - cross[lv]) / 2;
+      gs.forEach(g => {
+        pos[g.key] = {x: colX[lv], y, w: CW, h: sizeOf(g)};
+        y += sizeOf(g) + VGAP;
+      });
     });
-  });
+  } else {
+    let y = PAD;
+    const rowY = {};
+    for (let lv = 1; lv <= maxLv; lv++) { rowY[lv] = y; y += Math.max(...cols[lv].map(sizeOf)) + GAP; }
+    W = Math.max(...Object.values(cross), 80) + PAD * 2;
+    H = y - GAP + PAD;
+    Object.entries(cols).forEach(([lv, gs]) => {
+      let x = PAD + (W - PAD * 2 - cross[lv]) / 2;
+      gs.forEach(g => {
+        pos[g.key] = {x, y: rowY[lv], w: CW, h: sizeOf(g)};
+        x += CW + VGAP;
+      });
+    });
+  }
 
-  // ⑤ 组间连线
+  // ⑤ 组间连线（横向：右缘→左缘；纵向：底缘→顶缘）
   const edges = Object.entries(pairs).map(([k, n]) => {
     const [a, b] = k.split("|");
     const pa = pos[a], pb = pos[b];
-    const x1 = pa.x + CW, y1 = pa.y + pa.h / 2, x2 = pb.x, y2 = pb.y + pb.h / 2;
-    const mx = (x1 + x2) / 2;
-    return `<path class="edge" data-from="${a}" data-to="${b}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
+    let d;
+    if (dir === "h") {
+      const x1 = pa.x + pa.w, y1 = pa.y + pa.h / 2, x2 = pb.x, y2 = pb.y + pb.h / 2;
+      const mx = (x1 + x2) / 2;
+      d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}`;
+    } else {
+      const x1 = pa.x + pa.w / 2, y1 = pa.y + pa.h, x2 = pb.x + pb.w / 2, y2 = pb.y;
+      const my = (y1 + y2) / 2;
+      d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2 - 0},${y2 - 6}`;
+    }
+    const [lx, ly] = dir === "h" ? [(pa.x + pa.w + pb.x) / 2, (pa.y + pa.h / 2 + pb.y + pb.h / 2) / 2 - 5]
+                                 : [(pa.x + pa.w / 2 + pb.x + pb.w / 2) / 2, (pa.y + pa.h + pb.y) / 2 - 2];
+    return `<path class="edge" data-from="${a}" data-to="${b}" d="${d}"
       fill="none" stroke="#c9d2e0" stroke-width="1.6" marker-end="url(#arrG)" opacity=".6"/>` +
-      (n > 1 ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 5}" text-anchor="middle" font-size="10.5" fill="#7a869f">×${n}</text>` : "");
+      (n > 1 ? `<text x="${lx}" y="${ly}" text-anchor="middle" font-size="10.5" fill="#7a869f">×${n}</text>` : "");
   });
 
   // ⑥ 卡片（头部 + 任务行）
@@ -2020,17 +2054,17 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
       const label = `${id} ${t.title}`;
       const trunc = label.length > 24 ? label.slice(0, 23) + "…" : label;
       return `<g class="row" data-task="${id}" opacity="${done && !crit ? .5 : 1}">
-        <rect x="${p.x + 8}" y="${ry}" width="${CW - 16}" height="${ROWH}" rx="4" fill="${crit ? "rgba(214,69,65,.06)" : "transparent"}"/>
+        <rect x="${p.x + 8}" y="${ry}" width="${p.w - 16}" height="${ROWH}" rx="4" fill="${crit ? "rgba(214,69,65,.06)" : "transparent"}"/>
         <circle cx="${p.x + 19}" cy="${ry + ROWH / 2}" r="3.5" fill="${dot}"/>
         <text x="${p.x + 30}" y="${ry + ROWH / 2 + 4}" font-size="11" fill="${crit ? "#b23c37" : "#3d4a61"}">${esc(trunc)}</text>
-        <text x="${p.x + CW - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="#8994a7">${esc(t.estimate_days)}d</text>
+        <text x="${p.x + p.w - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="#8994a7">${esc(t.estimate_days)}d</text>
       </g>`;
     }).join("");
     return `<g class="node" data-batch="${g.key}">
-      <rect x="${p.x}" y="${p.y}" width="${CW}" height="${p.h}" rx="10" fill="#fff" stroke="#e3e6ec" stroke-width="1.2"/>
+      <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="#fff" stroke="#e3e6ec" stroke-width="1.2"/>
       <rect x="${p.x}" y="${p.y}" width="5" height="${p.h}" rx="2.5" fill="${g.color}"/>
       <text x="${p.x + 16}" y="${p.y + 20}" font-size="12.5" font-weight="600" fill="#2b3f66">${esc(g.name)}</text>
-      <text x="${p.x + CW - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="#8994a7">${g.ids.length} 任务 · ${days}d</text>
+      <text x="${p.x + p.w - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="#8994a7">${g.ids.length} 任务 · ${days}d</text>
       ${rows}
     </g>`;
   }).join("");
