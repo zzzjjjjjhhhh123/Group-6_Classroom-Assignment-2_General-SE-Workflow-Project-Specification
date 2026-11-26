@@ -138,6 +138,8 @@
   .dagwrap{overflow:auto; border:1px solid var(--line); border-radius:var(--radius); background:#fff}
   svg.dag{display:block}
   .node{cursor:pointer}
+  .row{cursor:pointer}
+  .row:hover text{fill:#0f766e}
   .node rect{transition:.15s}
   .node:hover rect{filter:brightness(.96)}
   svg.dag .edge{transition:opacity .15s}
@@ -974,7 +976,7 @@ const state = {
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
   heatMode: "off", runEventsCache: null,
   templateKey: "", templates: [],
-  edgeMode: "all",
+  edgeMode: "all", viewMode: "kind",
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1824,8 +1826,13 @@ function renderPlan() {
     </div>
 
     <div class="card">
-      <h4>任务依赖图<span class="sub">悬停节点可只看与它相关的连线；红线为关键路径，点击节点看详情</span>
+      <h4>任务依赖图<span class="sub">默认按类型分组；悬停卡片只看相关连线，点击任务行看详情</span>
         <span style="margin-left:auto">
+          <select id="viewMode" class="heat-select" style="margin-right:6px">
+            <option value="kind"${state.viewMode === "kind" ? " selected" : ""}>视图：按类型分组</option>
+            <option value="batch"${state.viewMode === "batch" ? " selected" : ""}>视图：按批次分组</option>
+            <option value="single"${state.viewMode === "single" ? " selected" : ""}>视图：单任务</option>
+          </select>
           <select id="edgeMode" class="heat-select" style="margin-right:6px">
             <option value="all"${state.edgeMode === "all" ? " selected" : ""}>连线：全部</option>
             <option value="crit"${state.edgeMode === "crit" ? " selected" : ""}>连线：仅关键路径</option>
@@ -1838,7 +1845,7 @@ function renderPlan() {
         </select></span></h4>
       <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
       <div class="heat-legend" id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</div>
-      <div class="hint" style="margin-top:8px">只画必要依赖（间接依赖不重复画线）；图宽超过可视区时可左右拖动底部滚动条，点击需求表中的行可高亮关联任务。</div>
+      <div class="hint" style="margin-top:8px">分组视图：组间一条箭头表示存在依赖（×N 为内部依赖数），组内任务按排期顺序排列；单任务视图只画必要依赖且悬停可聚焦。图宽超过可视区时可左右拖动底部滚动条。</div>
       <div class="legend">
         ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
         <span><i style="background:#c0392b"></i>关键路径</span>
@@ -1905,6 +1912,8 @@ function renderPlan() {
   if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
   const edgeSel = $("#edgeMode");
   if (edgeSel) edgeSel.onchange = () => { state.edgeMode = edgeSel.value; renderPlan(); };
+  const viewSel = $("#viewMode");
+  if (viewSel) viewSel.onchange = () => { state.viewMode = viewSel.value; renderPlan(); };
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1913,7 +1922,133 @@ function strategyLabel(key) {
 }
 
 /* ---------------- DAG 绘制 ---------------- */
+/* 分组视图：同类任务折叠成卡片，组间只画聚合箭头 */
+function renderDagGrouped(tasks, plan, byId, critSet, mode) {
+  if (!tasks.length) return "";
+  // ① 建组
+  const groups = [];
+  if (mode === "batch") {
+    const bs = ((plan && plan.batches) || []).filter(b => (b.task_ids || []).some(id => byId[id]));
+    bs.forEach(b => groups.push({key: "b" + b.batch_index, name: "批次 " + (Number(b.batch_index) + 1), ids: b.task_ids.filter(id => byId[id]), color: "#64748b"}));
+    const inPlan = new Set(groups.flatMap(g => g.ids));
+    const rest = tasks.filter(t => !inPlan.has(t.task_id)).map(t => t.task_id);
+    if (rest.length) groups.push({key: "brest", name: "阻塞 / 未排期", ids: rest, color: "#d8a13c"});
+  } else {
+    Object.keys(KIND_ZH).forEach(k => {
+      const ids = tasks.filter(t => t.kind === k).map(t => t.task_id);
+      if (ids.length) groups.push({key: "k" + k, name: KIND_ZH[k], ids, color: KIND_COLOR[k]});
+    });
+    const known = new Set(Object.keys(KIND_ZH));
+    const rest = tasks.filter(t => !known.has(t.kind)).map(t => t.task_id);
+    if (rest.length) groups.push({key: "krest", name: "其他", ids: rest, color: "#94a3b8"});
+  }
+  if (!groups.length) return "";
+
+  // ② 组间聚合依赖（一条边代替 N 条任务边；crit 模式只保留关键路径对）
+  const gOf = {};
+  groups.forEach(g => g.ids.forEach(id => gOf[id] = g.key));
+  const pairs = {};
+  tasks.forEach(t => (t.depends_on || []).forEach(d => {
+    const ga = gOf[d], gb = gOf[t.task_id];
+    if (!ga || !gb || ga === gb) return;
+    if (state.edgeMode === "crit" && !(critSet.has(d) && critSet.has(t.task_id))) return;
+    const k = ga + "|" + gb;
+    pairs[k] = (pairs[k] || 0) + 1;
+  }));
+
+  // ③ 组间分层（列 = 依赖层级）
+  const gDeps = {};
+  Object.keys(pairs).forEach(k => { const [a, b] = k.split("|"); (gDeps[b] = gDeps[b] || new Set()).add(a); });
+  const keys = groups.map(g => g.key);
+  const glayer = {};
+  const gl = (k, st) => {
+    if (glayer[k] != null) return glayer[k];
+    if (st.has(k)) return 1;
+    st.add(k);
+    const ds = [...(gDeps[k] || [])].filter(d => keys.includes(d));
+    glayer[k] = ds.length ? 1 + Math.max(...ds.map(d => gl(d, st))) : 1;
+    st.delete(k);
+    return glayer[k];
+  };
+  keys.forEach(k => gl(k, new Set()));
+
+  // ④ 布局
+  const CW = 248, HEADH = 30, ROWH = 22, PAD = 24, GX = 84, VGAP = 16;
+  const cols = {};
+  groups.forEach(g => (cols[glayer[g.key]] = cols[glayer[g.key]] || []).push(g));
+  const maxLv = Math.max(...Object.keys(cols).map(Number));
+  let x = PAD;
+  const colX = {};
+  for (let lv = 1; lv <= maxLv; lv++) { colX[lv] = x; x += CW + GX; }
+  const colH = {};
+  Object.entries(cols).forEach(([lv, gs]) => {
+    colH[lv] = gs.reduce((s, g) => s + HEADH + g.ids.length * ROWH + 10, 0) + (gs.length - 1) * VGAP;
+  });
+  const H = Math.max(...Object.values(colH), 80) + PAD * 2;
+  const W = x - GX + PAD;
+  const pos = {};
+  Object.entries(cols).forEach(([lv, gs]) => {
+    let y = PAD + (H - PAD * 2 - colH[lv]) / 2;
+    gs.forEach(g => {
+      pos[g.key] = {x: colX[lv], y, h: HEADH + g.ids.length * ROWH + 10};
+      y += pos[g.key].h + VGAP;
+    });
+  });
+
+  // ⑤ 组间连线
+  const edges = Object.entries(pairs).map(([k, n]) => {
+    const [a, b] = k.split("|");
+    const pa = pos[a], pb = pos[b];
+    const x1 = pa.x + CW, y1 = pa.y + pa.h / 2, x2 = pb.x, y2 = pb.y + pb.h / 2;
+    const mx = (x1 + x2) / 2;
+    return `<path class="edge" data-from="${a}" data-to="${b}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
+      fill="none" stroke="#c9d2e0" stroke-width="1.6" marker-end="url(#arrG)" opacity=".6"/>` +
+      (n > 1 ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 5}" text-anchor="middle" font-size="10.5" fill="#7a869f">×${n}</text>` : "");
+  });
+
+  // ⑥ 卡片（头部 + 任务行）
+  const cards = groups.map(g => {
+    const p = pos[g.key];
+    const days = g.ids.reduce((s, id) => s + (Number(byId[id].estimate_days) || 0), 0);
+    const rows = g.ids.map((id, i) => {
+      const t = byId[id];
+      const crit = critSet.has(id);
+      const done = t.status === "done";
+      const fail = t.status === "failed";
+      const dot = fail ? "#dc2626" : done ? "#3a7d44" : "#cbd5e1";
+      const ry = p.y + HEADH + i * ROWH;
+      const label = `${id} ${t.title}`;
+      const trunc = label.length > 24 ? label.slice(0, 23) + "…" : label;
+      return `<g class="row" data-task="${id}" opacity="${done && !crit ? .5 : 1}">
+        <rect x="${p.x + 8}" y="${ry}" width="${CW - 16}" height="${ROWH}" rx="4" fill="${crit ? "rgba(214,69,65,.06)" : "transparent"}"/>
+        <circle cx="${p.x + 19}" cy="${ry + ROWH / 2}" r="3.5" fill="${dot}"/>
+        <text x="${p.x + 30}" y="${ry + ROWH / 2 + 4}" font-size="11" fill="${crit ? "#b23c37" : "#3d4a61"}">${esc(trunc)}</text>
+        <text x="${p.x + CW - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="#8994a7">${esc(t.estimate_days)}d</text>
+      </g>`;
+    }).join("");
+    return `<g class="node" data-batch="${g.key}">
+      <rect x="${p.x}" y="${p.y}" width="${CW}" height="${p.h}" rx="10" fill="#fff" stroke="#e3e6ec" stroke-width="1.2"/>
+      <rect x="${p.x}" y="${p.y}" width="5" height="${p.h}" rx="2.5" fill="${g.color}"/>
+      <text x="${p.x + 16}" y="${p.y + 20}" font-size="12.5" font-weight="600" fill="#2b3f66">${esc(g.name)}</text>
+      <text x="${p.x + CW - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="#8994a7">${g.ids.length} 任务 · ${days}d</text>
+      ${rows}
+    </g>`;
+  }).join("");
+
+  return `<svg class="dag" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+    <defs>
+      <marker id="arrG" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+        <path d="M0,0 L6,3 L0,6" fill="none" stroke="#9aa6ba" stroke-width="1.4"/></marker>
+    </defs>
+    ${edges.join("")}${cards}
+  </svg>`;
+}
+
 function renderDag(tasks, plan, byId, critSet) {
+  if (state.viewMode === "kind" || state.viewMode === "batch") {
+    const grouped = renderDagGrouped(tasks, plan, byId, critSet, state.viewMode);
+    if (grouped) return grouped;
+  }
   if (!tasks.length) return `<div class="empty">没有任务</div>`;
   // 层级：只按可执行任务的依赖算，被阻塞任务统一放最后一列
   const ids = tasks.map(t => t.task_id);
@@ -2390,18 +2525,19 @@ function renderDagOnly() {
   const leg = $("#heatLegendBox");
   if (leg) leg.innerHTML = heatLegend(heat);
   box.querySelectorAll("[data-task]").forEach(el => el.onclick = () => showTaskDetail(el.dataset.task));
-  // 悬停节点：只亮与它直接相连的边和邻接节点，其余压暗（解决线多看不清）
+  // 悬停卡片/节点：只亮与它直接相连的边和邻接对象，其余压暗（解决线多看不清）
   const dag = box.querySelector("svg.dag");
   if (dag) {
     dag.querySelectorAll(".node").forEach(n => {
       n.addEventListener("pointerenter", () => {
         dag.classList.add("focusing");
         n.classList.add("hl");
-        const id = n.dataset.task;
+        const id = n.dataset.task || n.dataset.batch;
+        if (!id) return;
         dag.querySelectorAll(`.edge[data-from="${id}"],.edge[data-to="${id}"]`).forEach(e => {
           e.classList.add("hl");
           const other = e.dataset.from === id ? e.dataset.to : e.dataset.from;
-          const on = dag.querySelector(`.node[data-task="${other}"]`);
+          const on = dag.querySelector(`.node[data-task="${other}"],.node[data-batch="${other}"]`);
           if (on) on.classList.add("hl");
         });
       });
