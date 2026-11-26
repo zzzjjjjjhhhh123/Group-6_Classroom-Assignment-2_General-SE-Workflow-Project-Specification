@@ -291,7 +291,7 @@ class Pipeline:
         diff: List[str] = []
         if isinstance(old_raw, dict) and old_raw.get("batches"):
             old = _PlanShim(old_raw)
-            diff = diff_plans(old, new_plan)
+            diff = diff_plans(old, new_plan, done_ids)
             log.push("diff", "info", f"与失败前计划差异 {len(diff)} 条")
         _emit(
             recorder,
@@ -348,8 +348,12 @@ class _BlockedShim:
             self.task_id = str(raw)
 
 
-def diff_plans(old, new) -> List[str]:
-    """计划版本差异：策略、批次归属、阻塞变化、批次数。"""
+def diff_plans(old, new, done_ids=None) -> List[str]:
+    """计划版本差异：策略、批次归属、阻塞变化、批次数。
+
+    done_ids：已完成任务集合（动态重排时传入），差异文案会区分“已完成不再排期”与“转为阻塞”。
+    """
+    done = set(done_ids or [])
     out: List[str] = []
     if old.strategy != new.strategy:
         out.append(f"编排策略：{old.strategy} → {new.strategy}")
@@ -364,7 +368,10 @@ def diff_plans(old, new) -> List[str]:
     ow, nw = where(old), where(new)
     for tid in sorted(set(ow) | set(nw)):
         if tid in ow and tid not in nw:
-            out.append(f"{tid} 从第 {ow[tid]} 批移出（转为阻塞或已删除）")
+            if tid in done:
+                out.append(f"{tid} 已完成，不再排期")
+            else:
+                out.append(f"{tid} 从第 {ow[tid]} 批移出（转为阻塞或已删除）")
         elif tid not in ow and tid in nw:
             out.append(f"{tid} 新增到第 {nw[tid]} 批")
         elif ow[tid] != nw[tid]:
@@ -482,12 +489,37 @@ def simulate(tasks: List[Dict[str, Any]], plan: Dict[str, Any], fail_task_ids: O
     by_id = {t["task_id"]: t for t in tasks}
     events = []
     seq = 0
+    blocked: Dict[str, str] = {}  # 被阻塞任务 -> 等待中的失败源头
     for b in plan.get("batches") or []:
         for tid in b.get("task_ids") or []:
             t = by_id.get(tid)
             if not t:
                 continue
             meta = {"task_id": tid, "batch": b.get("batch_index"), "role": t.get("suggested_role") or "", "title": t.get("title") or ""}
+            # 失败传播：前置任务失败或已被阻塞 → 本任务不可能开工，产出 block 事件
+            culprit = next((d for d in (t.get("depends_on") or []) if d in fails or d in blocked), "")
+            if culprit:
+                blocked[tid] = culprit
+                seq += 1
+                events.append(
+                    {
+                        "seq": seq,
+                        "phase": "run",
+                        "event_type": "block",
+                        "task_id": tid,
+                        "message": f"{tid} {t['title']} 阻塞：等待 {culprit} 返工完成，本批不开始",
+                        "ts": "",
+                    }
+                )
+                _emit(
+                    recorder,
+                    "task.block",
+                    stage="execute",
+                    actor="executor",
+                    status="blocked",
+                    data={**meta, "waiting_on": culprit},
+                )
+                continue
             seq += 1
             events.append(
                 {

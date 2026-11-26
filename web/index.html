@@ -397,6 +397,11 @@
   .metric.wide{grid-column:1/-1}
   .runs-report{white-space:pre-wrap;font-size:11.5px;line-height:1.65;background:#fbfcfe;border:1px solid #e2e7f0;border-radius:10px;padding:12px 14px;max-height:560px;overflow:auto;color:#2b3f66;font-family:var(--font-mono,ui-monospace,monospace)}
   .runs-viz{display:grid;gap:12px;margin:10px 0}
+  .dyn-strip{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:11.5px;color:#42506b;background:#f8fafc;border:1px solid #e6ebf3;border-radius:8px;padding:7px 10px;margin:0 0 10px;line-height:1.6}
+  .dyn-strip b{color:#2b3f66}
+  .dyn-strip.off{color:#7a869f;background:#fbfcfe;border-style:dashed}
+  .mini-btn{padding:3px 9px;border:1px solid #d9e0ec;border-radius:7px;background:#fff;font-size:11px;color:#2b3f66;cursor:pointer}
+  .mini-btn:hover{background:#f2f6fd;border-color:#b9c8e0}
   .viz-card{border:1px solid #e2e7f0;border-radius:10px;background:#fff;padding:10px 12px}
   .viz-card h5{margin:0 0 4px;font-size:12.5px;color:#2b3f66}
   .viz-card h5 .sub{font-weight:400;color:#7a869f;font-size:11px;margin-left:6px}
@@ -977,6 +982,7 @@ const state = {
   heatMode: "off", runEventsCache: null,
   templateKey: "", templates: [],
   edgeMode: "all", viewMode: "kind", dagDir: "s",
+  failIds: [], doneIds: [], replanCount: 0,
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1182,7 +1188,7 @@ function readOrchestrate() {
 
 function applyResult(data, keepTab) {
   state.spec = data.spec; state.tasks = data.tasks; state.plan = data.plan;
-  if (!keepTab) state.impactReqId = null;
+  if (!keepTab) { state.impactReqId = null; state.failIds = []; state.doneIds = []; state.replanCount = 0; }
   state.coverage = data.coverage; state.meta = data.meta || state.meta;
   if (data.meta && data.meta.llm) updateLlmBadge(data.meta.llm);
   state.planDiff = data.plan_diff || null;
@@ -1848,6 +1854,7 @@ function renderPlan() {
           <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>热力：被依赖数</option>
           <option value="run"${state.heatMode === "run" ? " selected" : ""}>热力：执行状态（需运行数据）</option>
         </select></span></h4>
+      ${dynStripHtml()}
       <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
       <div class="heat-legend" id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</div>
       <div class="hint" style="margin-top:8px">分组视图：组间一条箭头表示存在依赖（×N 为内部依赖数），组内任务按排期顺序排列；单任务视图只画必要依赖且悬停可聚焦。图宽超过可视区时可左右拖动底部滚动条。</div>
@@ -1928,6 +1935,58 @@ function strategyLabel(key) {
   return {dependency_first:"依赖优先", max_parallel:"并行最大化", role_batch:"角色批量", critical_path:"关键路径优先"}[key] || key;
 }
 
+/* ---------------- 运行态（动态）：已完成 / 未完成 / 阻塞链 ---------------- */
+function dynamicRunState() {
+  const st = { done: new Set(state.doneIds || []), fail: new Set(state.failIds || []), running: new Set() };
+  (state.runEventsCache || []).forEach(e => {
+    const tid = (e.data || {}).task_id;
+    if (!tid) return;
+    if (e.type === "task.done") { st.done.add(tid); st.fail.delete(tid); st.running.delete(tid); }
+    else if (e.type === "task.fail") { st.fail.add(tid); st.done.delete(tid); st.running.delete(tid); }
+    else if (e.type === "task.retry") { st.fail.add(tid); }
+    else if (e.type === "task.start" && !st.done.has(tid) && !st.fail.has(tid)) st.running.add(tid);
+  });
+  state.tasks.forEach(t => { if (t.status === "done") st.done.add(t.task_id); });
+  return st;
+}
+
+// 传递下游：某任务不完成时，所有直接/间接依赖它的任务
+function downstreamSet(id) {
+  const rev = {};
+  state.tasks.forEach(t => (t.depends_on || []).forEach(d => (rev[d] = rev[d] || []).push(t.task_id)));
+  const out = new Set();
+  const stack = [...(rev[id] || [])];
+  while (stack.length) {
+    const c = stack.pop();
+    if (out.has(c)) continue;
+    out.add(c);
+    stack.push(...(rev[c] || []));
+  }
+  return out;
+}
+
+function blockedByFail(st) {
+  const out = new Set();
+  st.fail.forEach(f => downstreamSet(f).forEach(x => { if (!st.done.has(x)) out.add(x); }));
+  st.fail.forEach(f => out.delete(f));
+  return out;
+}
+
+function dynStripHtml() {
+  const st = dynamicRunState();
+  if (!st.done.size && !st.fail.size && !st.running.size) {
+    return `<div class="dyn-strip off">当前是计划态：点「演练推进」跑一遍，或点任意任务行看「它不完成会阻塞谁」，再「注入失败 → 动态重排」看流程怎么自我修复。</div>`;
+  }
+  const blocked = blockedByFail(st);
+  const fails = [...st.fail].slice(0, 4).join("、");
+  return `<div class="dyn-strip"><b>运行态</b>
+    <span>已完成 <b style="color:#2f7a3e">${st.done.size}</b></span>
+    <span>未完成 <b style="color:#c0392b">${st.fail.size}</b>${fails ? "（" + esc(fails) + "）" : ""}</span>
+    <span>阻塞 <b style="color:#b45309">${blocked.size}</b></span>
+    <span>重排 <b>${state.replanCount || 0}</b> 次</span>
+    <span style="color:#7a869f">未完成任务的整条下游持续阻塞；重排把失败任务放回较早批次返工，下游批次整体顺延</span></div>`;
+}
+
 /* ---------------- DAG 绘制 ---------------- */
 /* 分组视图：同类任务折叠成卡片，组间只画聚合箭头 */
 function renderDagGrouped(tasks, plan, byId, critSet, mode) {
@@ -1941,12 +2000,15 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
     const rest = tasks.filter(t => !inPlan.has(t.task_id)).map(t => t.task_id);
     if (rest.length) groups.push({key: "brest", name: "阻塞 / 未排期", ids: rest, color: "#d8a13c"});
   } else {
+    const batchOf = {};
+    ((plan && plan.batches) || []).forEach(b => (b.task_ids || []).forEach(id => batchOf[id] = Number(b.batch_index)));
+    const byBatch = (a, b) => ((batchOf[a] ?? 999) - (batchOf[b] ?? 999)) || a.localeCompare(b);
     Object.keys(KIND_ZH).forEach(k => {
-      const ids = tasks.filter(t => t.kind === k).map(t => t.task_id);
+      const ids = tasks.filter(t => t.kind === k).map(t => t.task_id).sort(byBatch);
       if (ids.length) groups.push({key: "k" + k, name: KIND_ZH[k], ids, color: KIND_COLOR[k]});
     });
     const known = new Set(Object.keys(KIND_ZH));
-    const rest = tasks.filter(t => !known.has(t.kind)).map(t => t.task_id);
+    const rest = tasks.filter(t => !known.has(t.kind)).map(t => t.task_id).sort(byBatch);
     if (rest.length) groups.push({key: "krest", name: "其他", ids: rest, color: "#94a3b8"});
   }
   if (!groups.length) return "";
@@ -2093,30 +2155,43 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
   });
 
   // ⑥ 卡片（头部 + 任务行）
+  const rst = dynamicRunState();
+  const blkSet = blockedByFail(rst);
   const cards = groups.map(g => {
     const p = pos[g.key];
     const days = g.ids.reduce((s, id) => s + (Number(byId[id].estimate_days) || 0), 0);
+    const nFail = g.ids.filter(id => rst.fail.has(id)).length;
+    const nBlk = g.ids.filter(id => blkSet.has(id)).length;
+    const nDone = g.ids.filter(id => rst.done.has(id)).length;
+    const border = nFail ? "#e0a3a0" : nBlk ? "#e3c58a" : "#e3e6ec";
+    const borderDash = nBlk && !nFail ? ' stroke-dasharray="6 4"' : "";
     const rows = g.ids.map((id, i) => {
       const t = byId[id];
       const crit = critSet.has(id);
-      const done = t.status === "done";
-      const fail = t.status === "failed";
-      const dot = fail ? "#dc2626" : done ? "#3a7d44" : "#cbd5e1";
+      const done = t.status === "done" || rst.done.has(id);
+      const bad = rst.fail.has(id);
+      const blk = blkSet.has(id) && !bad;
+      const dot = bad ? "#dc2626" : blk ? "#d8a13c" : done ? "#3a7d44" : rst.running.has(id) ? "#e0a80e" : "#cbd5e1";
       const ry = p.y + HEADH + i * ROWH;
+      const tag = bad ? "未完成·" : blk ? "阻塞·" : "";
       const label = `${id} ${t.title}`;
-      const trunc = label.length > 24 ? label.slice(0, 23) + "…" : label;
-      return `<g class="row" data-task="${id}" opacity="${done && !crit ? .5 : 1}">
-        <rect x="${p.x + 8}" y="${ry}" width="${p.w - 16}" height="${ROWH}" rx="4" fill="${crit ? "rgba(214,69,65,.06)" : "transparent"}"/>
+      const maxLen = tag ? 16 : 24;
+      const trunc = label.length > maxLen ? label.slice(0, maxLen - 1) + "…" : label;
+      const fill = bad ? "rgba(220,38,38,.08)" : blk ? "rgba(216,161,60,.10)" : crit ? "rgba(214,69,65,.06)" : "transparent";
+      const ink = bad ? "#b23c37" : blk ? "#8a5a10" : crit ? "#b23c37" : "#3d4a61";
+      return `<g class="row" data-task="${id}" opacity="${done && !bad && !crit ? .5 : 1}">
+        <rect x="${p.x + 8}" y="${ry}" width="${p.w - 16}" height="${ROWH}" rx="4" fill="${fill}"/>
         <circle cx="${p.x + 19}" cy="${ry + ROWH / 2}" r="3.5" fill="${dot}"/>
-        <text x="${p.x + 30}" y="${ry + ROWH / 2 + 4}" font-size="11" fill="${crit ? "#b23c37" : "#3d4a61"}">${esc(trunc)}</text>
-        <text x="${p.x + p.w - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="#8994a7">${esc(t.estimate_days)}d</text>
+        <text x="${p.x + 30}" y="${ry + ROWH / 2 + 4}" font-size="11" fill="${ink}">${esc(trunc)}</text>
+        <text x="${p.x + p.w - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="${bad ? "#c0392b" : blk ? "#a16207" : "#8994a7"}">${esc(tag + t.estimate_days)}d</text>
       </g>`;
     }).join("");
+    const stat = [nFail ? `未完成 ${nFail}` : "", nBlk ? `阻塞 ${nBlk}` : "", nDone ? `完成 ${nDone}` : ""].filter(Boolean).join(" · ");
     return `<g class="node" data-batch="${g.key}">
-      <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="#fff" stroke="#e3e6ec" stroke-width="1.2"/>
+      <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="#fff" stroke="${border}" stroke-width="1.2"${borderDash}/>
       <rect x="${p.x}" y="${p.y}" width="5" height="${p.h}" rx="2.5" fill="${g.color}"/>
       <text x="${p.x + 16}" y="${p.y + 20}" font-size="12.5" font-weight="600" fill="#2b3f66">${esc(g.name)}</text>
-      <text x="${p.x + p.w - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="#8994a7">${g.ids.length} 任务 · ${days}d</text>
+      <text x="${p.x + p.w - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="${nFail ? "#c0392b" : nBlk ? "#a16207" : "#8994a7"}">${stat || `${g.ids.length} 任务 · ${days}d`}</text>
       ${rows}
     </g>`;
   }).join("");
@@ -2228,31 +2303,39 @@ function renderDag(tasks, plan, byId, critSet) {
 
   const impact = requirementImpact();
   const heat = dagHeatData(tasks);
+  const rst = dynamicRunState();
+  const blkRun = blockedByFail(rst);
   const nodes = tasks.map(t => {
     const p = pos[t.task_id];
     if (!p) return "";
     const color = KIND_COLOR[t.kind] || "#888";
     const blocked = t.status === "pending" || blockedSet.has(t.task_id);
-    const done = t.status === "done";
+    const done = t.status === "done" || rst.done.has(t.task_id);
+    const failed = rst.fail.has(t.task_id);
+    const blockedRun = blkRun.has(t.task_id);
     const direct = impact?.direct.has(t.task_id);
     const downstream = impact?.downstream.has(t.task_id);
     const impactOn = !!state.impactReqId;
     const hf = heatNodeFill(heat, t.task_id);
-    const stroke = blocked ? "#d8a13c"
+    const stroke = failed ? "#dc2626"
+      : blockedRun ? "#d8a13c"
+      : blocked ? "#d8a13c"
       : (impactOn && direct ? "#0f766e"
       : (impactOn && downstream ? "#7c3aed"
       : (critSet.has(t.task_id) ? "#d64541" : "#e3e6ec")));
-    const strokeWidth = blocked || critSet.has(t.task_id) ? 1.8 : (impactOn && (direct || downstream) ? 2.2 : 1.2);
-    const dash = blocked ? 'stroke-dasharray="5 3"' : "";
+    const strokeWidth = failed || blockedRun || blocked || critSet.has(t.task_id) ? 1.8 : (impactOn && (direct || downstream) ? 2.2 : 1.2);
+    const dash = failed ? 'stroke-dasharray="2 2"' : (blocked || blockedRun ? 'stroke-dasharray="5 3"' : "");
     const title = t.title.length > 13 ? t.title.slice(0, 12) + "…" : t.title;
     const badge = direct ? `<circle cx="${p.x + NW - 12}" cy="${p.y + 12}" r="4.5" fill="#0f9d8f"><title>需求直接关联</title></circle>` : "";
-    return `<g class="node" data-task="${t.task_id}" opacity="${done && !heat ? .55 : 1}">
+    const runTag = failed ? `<text x="${p.x + NW - 12}" y="${p.y + 19}" text-anchor="end" font-size="10.5" fill="#c0392b" font-weight="600">未完成</text>`
+      : blockedRun ? `<text x="${p.x + NW - 12}" y="${p.y + 19}" text-anchor="end" font-size="10.5" fill="#a16207">阻塞</text>` : "";
+    return `<g class="node" data-task="${t.task_id}" opacity="${done && !heat && !failed ? .5 : 1}">
       <rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="${hf.fill}" stroke="${stroke}" ${dash} stroke-width="${strokeWidth}"/>
       <rect x="${p.x}" y="${p.y}" width="4" height="${NH}" rx="2" fill="${color}"/>
       <text x="${p.x + 14}" y="${p.y + 19}" font-size="12" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}" font-family="monospace">${esc(t.task_id)} · ${KIND_ZH[t.kind] || t.kind}</text>
       <text x="${p.x + 14}" y="${p.y + 40}" font-size="14" fill="${hf.text}">${esc(title)}</text>
       <text x="${p.x + 14}" y="${p.y + NH - 9}" font-size="11.5" text-anchor="start" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}">${esc(t.estimate_days)}d · ${esc(t.suggested_role)}${downstream ? " · 被依赖" : ""}</text>
-      ${badge}
+      ${badge}${runTag}
     </g>`;
   }).join("");
 
@@ -2275,6 +2358,11 @@ function showTaskDetail(id) {
     `<div><span class="tag">${esc(r.req_id)}</span> <span class="src">${esc(r.section)}${r.line ? " · L" + r.line : ""}</span><br><span class="src">「${esc(r.quote || "")}」</span></div>`
   ).join("") || `<span class="tag pending">无出处</span>`;
   box.style.display = "block";
+  const ds = downstreamSet(id);
+  const dsList = [...ds];
+  const impactHtml = ds.size
+    ? `<b style="color:#b45309">${ds.size}</b> 个下游任务要等它（不完成则全部阻塞）：<span class="src">${dsList.slice(0, 8).join("、")}${ds.size > 8 ? " 等" : ""}</span>`
+    : `<span class="src">叶子任务，无下游依赖</span>`;
   box.innerHTML = `
     <h4>${esc(t.task_id)} ${esc(t.title)}<span class="sub">${KIND_ZH[t.kind]} · ${esc(t.suggested_role)} · ${t.estimate_days} 人日 · <span class="tag ${t.priority[1] === "0" ? "p0" : t.priority[1] === "1" ? "p1" : "p2"}">${t.priority}</span></span></h4>
     <div class="kv">
@@ -2283,9 +2371,12 @@ function showTaskDetail(id) {
       <div class="k">交付物</div><div>${esc(t.deliverable || "—")}</div>
       <div class="k">验收标准</div><div>${(t.acceptance_criteria || []).map(c => "· " + esc(c)).join("<br>") || "—"}</div>
       <div class="k">依赖</div><div>${(t.depends_on || []).join(", ") || "无"}</div>
+      <div class="k">影响面</div><div>${impactHtml}<div style="margin-top:6px"><button class="mini-btn" id="failThisBtn" data-id="${esc(id)}">模拟它未完成 → 自动重排</button></div></div>
       <div class="k">出处</div><div>${refs}</div>
       <div class="k">状态</div><div><span class="tag ${t.status}">${STATUS_ZH[t.status] || t.status}</span> ${esc(t.pending_reason || "")}</div>
     </div>`;
+  const fb = box.querySelector("#failThisBtn");
+  if (fb) fb.onclick = () => injectFailAndReplan(fb.dataset.id);
   box.scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 
@@ -2699,43 +2790,58 @@ async function simulateRun() {
   const data = await api("/api/simulate", payload);
   const evs = data.events || [];
   state.simDone = {};
+  state.failIds = []; state.doneIds = [];
   evs.forEach((e, i) => {
     setTimeout(() => {
       if (e.event_type === "start") e.event_type = "info";
-      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : "info", "run", e.task_id || "task", e.message);
+      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : e.event_type === "block" ? "warn" : "info", "run", e.task_id || "task", e.message);
       if (e.event_type === "done") {
         state.simDone[e.task_id] = true;
+        state.doneIds = [...new Set([...(state.doneIds || []), e.task_id])];
         markChipDone(e.task_id);
       }
+      if (e.event_type === "fail") state.failIds = [...new Set([...(state.failIds || []), e.task_id])];
+      if (e.event_type === "block") state.blockNote = [...new Set([...(state.blockNote || []), e.task_id])];
     }, i * 45);
   });
+  // 事件放完再刷新图：完成变绿、失败变红、下游转阻塞
+  setTimeout(() => { if (state.plan) renderPlan(); }, evs.length * 45 + 200);
   if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; setTimeout(loadRuns, 800); }
 }
 
-async function injectFailAndReplan() {
+async function injectFailAndReplan(presetVictim) {
   if (!state.plan || state.busy) return;
   const dependents = {};
   state.tasks.forEach(t => (t.depends_on || []).forEach(d => { dependents[d] = (dependents[d] || 0) + 1; }));
   const inPlan = new Set((state.plan.batches || []).flatMap(b => b.task_ids || []));
   const candidates = state.tasks.filter(t => inPlan.has(t.task_id) && t.status !== "done");
   if (!candidates.length) { logEvent("warn", "replan", "跳过", "没有可注入失败的任务"); return; }
-  const victim = candidates.sort((a, b) => (dependents[b.task_id] || 0) - (dependents[a.task_id] || 0))[0];
+  // 指定任务优先（任务详情里点“模拟它未完成”）；否则自动选影响面最大的
+  const victim = (presetVictim && candidates.find(t => t.task_id === presetVictim))
+    || candidates.sort((a, b) => ((downstreamSet(b.task_id).size) - (downstreamSet(a.task_id).size)) || ((dependents[b.task_id] || 0) - (dependents[a.task_id] || 0)))[0];
   setBusy(true);
   try {
     const simPayload = {tasks: state.tasks, plan: state.plan, fail_task_ids: [victim.task_id]};
     if (state.runId) simPayload.run_id = state.runId;
     const sim = await api("/api/simulate", simPayload);
-    (sim.events || []).forEach(e => logEvent(e.event_type === "fail" ? "error" : e.event_type === "done" ? "done" : "info", "run", e.task_id || "task", e.message));
-    logEvent("warn", "replan", "触发", `注入失败：${victim.task_id} ${victim.title}，下游受影响，自动触发动态重排`);
+    (sim.events || []).forEach(e => logEvent(e.event_type === "fail" ? "error" : e.event_type === "done" ? "done" : e.event_type === "block" ? "warn" : "info", "run", e.task_id || "task", e.message));
+    const failedEvents = (sim.events || []);
+    const doneIds = failedEvents.filter(e => e.event_type === "done").map(e => e.task_id);
+    const blockedCnt = failedEvents.filter(e => e.event_type === "block").length;
+    logEvent("warn", "replan", "触发", `注入失败：${victim.task_id} ${victim.title}；${blockedCnt} 个下游任务阻塞，${doneIds.length} 个已完成不再排期，自动触发动态重排`);
     const replanPayload = {
       spec: state.spec, tasks: state.tasks, plan: state.plan,
-      failed_task_ids: [victim.task_id], done_task_ids: Object.keys(state.simDone || {}),
+      failed_task_ids: [victim.task_id], done_task_ids: doneIds,
       orchestrate: readOrchestrate(), cause: "injected",
     };
     if (state.runId) replanPayload.run_id = state.runId;
     const data = await api("/api/replan", replanPayload);
     if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
     if (!data.ok) { logEvent("error", "replan", "失败", data.error || "未知错误"); return; }
+    // 先落运行态再渲染：图上的红色未完成 / 琥珀阻塞链直接体现
+    state.failIds = [victim.task_id];
+    state.doneIds = doneIds;
+    state.replanCount = (state.replanCount || 0) + 1;
     applyResult(data, true);
     switchTab("plan");
     logEvent("info", "replan", "完成", `动态重排完成：${(data.plan_diff || []).length} 条计划差异，失败任务已纳入返工`);

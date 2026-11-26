@@ -13,7 +13,7 @@
 | M4 可定制模板 | ✅ 已完成 | `templates/*.json` 四类项目模板（网页应用 / 小程序 / 后端服务 / 数据分析）+ `templates.py` 加载器 + `/api/templates` + 前端模板选择；模板改变真实阶段序列（收敛跳过、联调/评审任务、角色池、编排策略），快照随 run 记录可复现 |
 | M5 闭环应用建议 | ⬜ 待做 | 建议一键写回下次 run 配置 + 多次 run 对比表 |
 
-自测：58 条（`python -m unittest discover -s tests -v`），其中观测/复盘/模板相关 19 条。
+自测：60 条（`python -m unittest discover -s tests -v`），其中观测/复盘/模板相关 19 条。
 
 
 ---
