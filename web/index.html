@@ -976,7 +976,7 @@ const state = {
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
   heatMode: "off", runEventsCache: null,
   templateKey: "", templates: [],
-  edgeMode: "all", viewMode: "kind", dagDir: "v",
+  edgeMode: "all", viewMode: "kind", dagDir: "s",
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1838,6 +1838,7 @@ function renderPlan() {
             <option value="crit"${state.edgeMode === "crit" ? " selected" : ""}>连线：仅关键路径</option>
           </select>
           <select id="dagDir" class="heat-select">
+            <option value="s"${state.dagDir === "s" ? " selected" : ""}>布局：迂回（S 型）</option>
             <option value="v"${state.dagDir === "v" ? " selected" : ""}>布局：纵向（上→下）</option>
             <option value="h"${state.dagDir === "h" ? " selected" : ""}>布局：横向（左→右）</option>
           </select>
@@ -1978,18 +1979,20 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
   };
   keys.forEach(k => gl(k, new Set()));
 
-  // ④ 布局（v=纵向：层从上往下，同层卡片并排；h=横向：层从左到右，同层卡片纵排）
-  const dir = state.dagDir || "v";
+  // ④ 布局（s=迂回蛇形【默认】 v=纵向 h=横向）
+  const dir = state.dagDir || "s";
   const CW = 248, HEADH = 30, ROWH = 22, PAD = 24, GAP = 84, VGAP = 16;
   const cols = {};
   groups.forEach(g => (cols[glayer[g.key]] = cols[glayer[g.key]] || []).push(g));
   const maxLv = Math.max(...Object.keys(cols).map(Number));
   const sizeOf = g => HEADH + g.ids.length * ROWH + 10;
-  const cross = {}; // 同层内卡片的总长（宽度或高度）
+  const cross = {}; // 同层内卡片的总长
   Object.entries(cols).forEach(([lv, gs]) => {
     cross[lv] = gs.reduce((s, g) => s + sizeOf(g), 0) + (gs.length - 1) * VGAP;
   });
   const pos = {};
+  const layerBox = {}; // 层块包围盒（迂回模式连线用）
+  const layerIdx = {}; // 层在行内的序号（迂回模式）
   let W, H;
   if (dir === "h") {
     let x = PAD;
@@ -2004,7 +2007,7 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
         y += sizeOf(g) + VGAP;
       });
     });
-  } else {
+  } else if (dir === "v") {
     let y = PAD;
     const rowY = {};
     for (let lv = 1; lv <= maxLv; lv++) { rowY[lv] = y; y += Math.max(...cols[lv].map(sizeOf)) + GAP; }
@@ -2017,24 +2020,73 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
         x += CW + VGAP;
       });
     });
+  } else {
+    // 迂回（S 型）：层依次填入行，行宽超限则换行，行方向左右交替
+    const gapX = 64, gapY = 66, BUDGET = 950;
+    const rows = [];
+    let cur = [], w = 0;
+    for (let lv = 1; lv <= maxLv; lv++) {
+      const need = cur.length ? CW + gapX : CW;
+      if (cur.length && w + need > BUDGET) { rows.push(cur); cur = []; w = 0; }
+      cur.push(lv);
+      w = cur.length * CW + (cur.length - 1) * gapX;
+    }
+    if (cur.length) rows.push(cur);
+    const rowHs = rows.map(r => Math.max(...r.map(lv => cross[lv])));
+    W = Math.max(...rows.map(r => r.length * CW + (r.length - 1) * gapX), 80) + PAD * 2;
+    H = rowHs.reduce((s, h) => s + h, 0) + (rows.length - 1) * gapY + PAD * 2 + 30;
+    let y = PAD;
+    rows.forEach((row, ri) => {
+      const lr = ri % 2 === 0; // 偶数行从左到右，奇数行从右到左
+      const rowW = row.length * CW + (row.length - 1) * gapX;
+      let x = PAD + (W - PAD * 2 - rowW) / 2;
+      (lr ? row : [...row].reverse()).forEach(lv => {
+        layerBox[lv] = {x, y, w: CW, h: cross[lv], ri, lr};
+        layerIdx[lv] = row.indexOf(lv);
+        let cy = y;
+        cols[lv].forEach(g => { pos[g.key] = {x, y: cy, w: CW, h: sizeOf(g)}; cy += sizeOf(g) + VGAP; });
+        x += CW + gapX;
+      });
+      y += rowHs[ri] + gapY;
+    });
   }
 
-  // ⑤ 组间连线（横向：右缘→左缘；纵向：底缘→顶缘）
+  // ⑤ 组间连线（横向：右→左缘；纵向：底→顶缘；迂回：同行沿行向，跨行/不相邻经行间隙绕行）
   const edges = Object.entries(pairs).map(([k, n]) => {
     const [a, b] = k.split("|");
     const pa = pos[a], pb = pos[b];
-    let d;
+    let d, lx, ly;
     if (dir === "h") {
       const x1 = pa.x + pa.w, y1 = pa.y + pa.h / 2, x2 = pb.x, y2 = pb.y + pb.h / 2;
       const mx = (x1 + x2) / 2;
       d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}`;
-    } else {
+      lx = (x1 + x2) / 2; ly = Math.min(y1, y2) - 8;
+    } else if (dir === "v") {
       const x1 = pa.x + pa.w / 2, y1 = pa.y + pa.h, x2 = pb.x + pb.w / 2, y2 = pb.y;
       const my = (y1 + y2) / 2;
-      d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2 - 0},${y2 - 6}`;
+      d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2 - 6}`;
+      lx = (x1 + x2) / 2; ly = (y1 + y2) / 2;
+    } else {
+      const A = layerBox[glayer[a]], B = layerBox[glayer[b]];
+      const adjacent = A.ri === B.ri && layerIdx[glayer[b]] === layerIdx[glayer[a]] + 1;
+      if (adjacent) {
+        // 同行相邻：沿行方向水平连
+        const lr = A.lr;
+        const x1 = lr ? A.x + A.w : A.x, y1 = A.y + A.h / 2;
+        const x2 = lr ? B.x : B.x + B.w, y2 = B.y + B.h / 2;
+        const mx = (x1 + x2) / 2;
+        d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 + (lr ? -6 : 6)},${y2}`;
+        lx = mx; ly = Math.min(y1, y2) - 8;
+      } else {
+        // 跨行（向下绕）或同行不相邻（向上绕经行间隙）
+        const x1 = A.x + A.w / 2, x2 = B.x + B.w / 2;
+        let y1, y2, my;
+        if (A.ri !== B.ri) { y1 = A.y + A.h; y2 = B.y; my = (y1 + y2) / 2; }
+        else { y1 = A.y; y2 = B.y; my = Math.max(Math.min(y1, y2) - 34, 10); }
+        d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2 - 6}`;
+        lx = (x1 + x2) / 2; ly = my;
+      }
     }
-    const [lx, ly] = dir === "h" ? [(pa.x + pa.w + pb.x) / 2, (pa.y + pa.h / 2 + pb.y + pb.h / 2) / 2 - 5]
-                                 : [(pa.x + pa.w / 2 + pb.x + pb.w / 2) / 2, (pa.y + pa.h + pb.y) / 2 - 2];
     return `<path class="edge" data-from="${a}" data-to="${b}" d="${d}"
       fill="none" stroke="#c9d2e0" stroke-width="1.6" marker-end="url(#arrG)" opacity=".6"/>` +
       (n > 1 ? `<text x="${lx}" y="${ly}" text-anchor="middle" font-size="10.5" fill="#7a869f">×${n}</text>` : "");
