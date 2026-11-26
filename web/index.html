@@ -823,15 +823,15 @@
 
   /* ==================== 编排页 v2：少卡片、强主次、可折叠 ==================== */
   #pane-plan{max-width:1560px;margin:0 auto}
-  .plan-hero{padding:17px 20px 15px;margin-bottom:14px}
-  .hero-row{display:flex;align-items:flex-start;gap:18px}
+  .plan-hero{padding:12px 18px 12px;margin-bottom:14px}
+  .hero-row{display:flex;align-items:center;gap:18px}
+  .hero-id{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}
   .hero-eyebrow{font-size:10px;letter-spacing:1.1px;color:#98a1b0;text-transform:uppercase}
-  .hero-title{font-size:15px;font-weight:650;font-family:var(--mono);margin:3px 0 4px;letter-spacing:.2px}
+  .hero-title{font-size:14px;font-weight:650;font-family:var(--mono);letter-spacing:.2px}
   .hero-meta{font-size:11.5px;color:var(--muted)}
-  .hero-meta b{color:#3d4a61;font-weight:600}
-  .hero-actions{margin-left:auto;display:flex;gap:8px;flex-shrink:0}
-  .hero-actions button{height:30px;padding:0 13px;font-size:12px;border-radius:8px}
-  .kpi-row{display:flex;flex-wrap:wrap;align-items:stretch;margin-top:14px;border-top:1px solid var(--line);padding-top:13px}
+  .hero-actions{margin-left:auto;display:flex;gap:8px;flex-shrink:0;align-items:center}
+  .hero-actions button{height:28px;padding:0 12px;font-size:12px;border-radius:8px}
+  .kpi-row{display:flex;flex-wrap:wrap;align-items:stretch;margin-top:11px;border-top:1px solid var(--line);padding-top:11px}
   .kpi{padding:0 20px;border-left:1px solid var(--line);min-width:92px}
   .kpi:first-child{padding-left:0;border-left:0}
   .kpi b{display:block;font-size:18px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
@@ -842,7 +842,33 @@
 
   .plan-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
   @media(min-width:1440px){ .plan-grid{grid-template-columns:minmax(0,1fr) 350px} }
-  .plan-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .plan-side{min-width:0}
+  .side-sec{padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .side-sec:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+  .side-sec .fold:first-child{margin-top:0}
+  /* 导出下拉 */
+  .menu{position:relative}
+  .menu summary{list-style:none;display:inline-flex;align-items:center;height:28px;padding:0 12px;font-size:12px;border-radius:8px;
+    background:#fff;border:1px solid var(--line);color:#3d4a61;cursor:pointer;user-select:none}
+  .menu summary::-webkit-details-marker{display:none}
+  .menu summary:hover{background:#f4f6fb;color:var(--ink)}
+  .menu summary i{font-style:normal;color:#9aa3b2;font-size:10px}
+  .menu-pop{position:absolute;right:0;top:32px;background:#fff;border:1px solid var(--line);border-radius:10px;
+    box-shadow:0 8px 24px rgba(16,24,40,.12);padding:5px;min-width:150px;z-index:30}
+  .menu-pop button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;
+    font-size:12px;color:#3d4a61;border-radius:7px;cursor:pointer}
+  .menu-pop button:hover{background:#eef3ff;color:var(--accent)}
+  /* 覆盖校验折叠条 */
+  .gate-strip{margin-bottom:12px;background:#fffdf4;border:1px solid #f2e6c8;border-radius:10px;font-size:11.5px;color:#8a6415}
+  .gate-strip.err{background:#fff6f5;border-color:#f3d9d6;color:#a23c34}
+  .gate-strip summary{list-style:none;display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;user-select:none;font-weight:550}
+  .gate-strip summary::-webkit-details-marker{display:none}
+  .gate-strip summary i{font-style:normal;margin-left:auto;font-size:10px;color:#b3a780}
+  .gate-strip[open] summary i{transform:rotate(90deg)}
+  .gate-body{padding:2px 14px 10px;border-top:1px dashed rgba(0,0,0,.06)}
+  .gate-list{margin:7px 0 0;padding:0 0 0 2px;list-style:none;display:grid;gap:4px}
+  .gate-list li{line-height:1.55}
+  .gate-list li b{font-weight:650;margin-right:5px}
   .plan-card{padding:14px 16px 12px;margin:0}
   .plan-card-head{display:flex;align-items:center;gap:9px;margin-bottom:11px;flex-wrap:wrap}
   .plan-card-head h4{margin:0;font-size:12.5px;font-weight:650;letter-spacing:.2px;color:#2b3f66}
@@ -1953,17 +1979,22 @@ function renderPlan() {
     ${coverageGateBannerHtml()}
     <section class="card plan-hero">
       <div class="hero-row">
-        <div>
-          <div class="hero-eyebrow">编排计划</div>
-          <div class="hero-title">${esc(p.plan_id)}</div>
-          <div class="hero-meta"><b>${esc(strategyLabel(p.strategy))}</b> 策略 · 生成于 ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</div>
-        </div>
-        <div class="hero-actions">
-          <button id="exportWbsBtn" class="ghost" type="button" title="导出 Markdown WBS，可直接贴进文档/PR">⭳ 导出 WBS</button>
-          <button id="exportMermaidBtn" class="ghost" type="button" title="导出 Mermaid 流程图文本">⭳ Mermaid</button>
-          <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
-          <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
-        </div>
+      <div class="hero-id">
+        <span class="hero-eyebrow">编排计划</span>
+        <b class="hero-title">${esc(p.plan_id)}</b>
+        <span class="hero-meta">${esc(strategyLabel(p.strategy))} · ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</span>
+      </div>
+      <div class="hero-actions">
+        <details class="menu" id="exportMenu">
+          <summary>⭳ 导出<i> ▾</i></summary>
+          <div class="menu-pop">
+            <button id="exportWbsBtn" type="button">Markdown WBS</button>
+            <button id="exportMermaidBtn" type="button">Mermaid 流程图</button>
+          </div>
+        </details>
+        <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
+        <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
+      </div>
       </div>
       <div class="kpi-row">
         <div class="kpi"><b>${st.task_count || 0}</b><span>任务</span></div>
@@ -1971,7 +2002,7 @@ function renderPlan() {
         <div class="kpi"><b>${st.max_parallel_width || 0}</b><span>最大并行</span></div>
         <div class="kpi"><b>${st.total_effort_days || 0}</b><span>总工作量 · 人日</span></div>
         <div class="kpi accent"><b>${st.critical_path_days || 0}</b><span>关键路径 · 人日</span></div>
-        <div class="kpi ${stalled ? "danger" : ""}"><b>${stalled}</b><span>未进入批次</span></div>
+        ${stalled ? `<div class="kpi danger"><b>${stalled}</b><span>未进入批次</span></div>` : ""}
       </div>
     </section>
 
@@ -1979,7 +2010,6 @@ function renderPlan() {
       <section class="card plan-card">
         <div class="plan-card-head">
           <h4>依赖图</h4>
-          <span class="sub">悬停卡片只看相关连线，点击任务看详情</span>
           <div class="plan-tools">
             <div class="seg" id="segView">
               <button type="button" data-v="kind" class="${state.viewMode === "kind" ? "on" : ""}">按类型</button>
@@ -2004,7 +2034,7 @@ function renderPlan() {
           </div>
         </div>
         ${dynStripHtml()}
-        <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
+        <div class="dagwrap" id="dagBox" title="悬停卡片只看相关连线，点击任务看详情">${renderDag(state.tasks, p, byId, critSet)}</div>
         <div class="dag-foot">
           <span class="legend">
             ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
@@ -2016,11 +2046,12 @@ function renderPlan() {
 
       <div class="plan-side">
         <section class="card plan-card">
-          <div class="plan-card-head">
-            <h4>执行批次</h4>
-            <span class="sub">${st.batch_count || 0} 批 · 并行 ≤ ${st.max_parallel_width || 1}</span>
-          </div>
-          <div class="lanes">
+          <div class="side-sec">
+            <div class="plan-card-head">
+              <h4>执行批次</h4>
+              <span class="sub">${st.batch_count || 0} 批 · 并行 ≤ ${st.max_parallel_width || 1}</span>
+            </div>
+            <div class="lanes">
             ${(p.batches || []).map(b => `
               <div class="batch-item" title="${esc(b.rationale || "")}">
                 <div class="batch-no">${String(b.batch_index).padStart(2, "0")}</div>
@@ -2035,13 +2066,13 @@ function renderPlan() {
                 </div>
               </div>`).join("") || `<div class="hint">没有可执行批次</div>`}
           </div>
-        </section>
-
-        <section class="card plan-card">
-          <div class="plan-card-head">
-            <h4>关键路径</h4>
-            <span class="sub">${cp.length} 个任务 · ${st.critical_path_days || 0} 人日</span>
           </div>
+
+          <div class="side-sec">
+            <div class="plan-card-head">
+              <h4>关键路径</h4>
+              <span class="sub">${cp.length} 个任务 · ${st.critical_path_days || 0} 人日</span>
+            </div>
           ${cp.length ? `<div class="crit-flow">
             ${cp.map(id => {
               const t = byId[id] || {};
@@ -2053,9 +2084,9 @@ function renderPlan() {
           </div>
           <div class="hint" style="margin-top:10px">按批次排布的理论工期约 ${st.scheduled_wall_days || 0} 人日，并行节省 ${st.parallel_saving_days || 0} 人日；链外任务最多可浮动 ${st.max_slack_days || 0} 人日不影响总工期。</div>`
           : `<div class="hint">无关键路径（任务为空或全部被阻塞）。</div>`}
-        </section>
+          </div>
 
-        <details class="fold"${blockedList.length ? " open" : ""}>
+          <details class="fold"${blockedList.length ? " open" : ""}>
           <summary>未进入批次<span class="cnt">${blockedList.length}</span></summary>
           <div class="fold-body">
             ${blockedList.length
@@ -2069,6 +2100,7 @@ function renderPlan() {
           <summary>编排依据<span class="cnt">${(p.rationale || []).length}</span></summary>
           <div class="fold-body"><ul class="rationale">${(p.rationale || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
         </details>
+        </section>
       </div>
     </div>
 
@@ -2092,9 +2124,11 @@ function renderPlan() {
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
   const exWbs = $("#exportWbsBtn");
-  if (exWbs) exWbs.onclick = () => exportPlan("wbs");
+  const exMenu = $("#exportMenu");
+  const closeExportMenu = () => { if (exMenu) exMenu.open = false; };
+  if (exWbs) exWbs.onclick = () => { exportPlan("wbs"); closeExportMenu(); };
   const exMmd = $("#exportMermaidBtn");
-  if (exMmd) exMmd.onclick = () => exportPlan("mermaid");
+  if (exMmd) exMmd.onclick = () => { exportPlan("mermaid"); closeExportMenu(); };
   const heatSel = $("#heatMode");
   if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
   const segBind = (sel, key) => {
@@ -2154,17 +2188,21 @@ function blockedByFail(st) {
   return out;
 }
 
-/* 覆盖分级校验告警条：Error=覆盖缺口（红），Warning=质量隐患（琥珀） */
+/* 覆盖分级校验：默认一行摘要，点开才展开明细。Error=缺口（红），Warning=提醒（琥珀） */
 function coverageGateBannerHtml() {
   const v = state.validation;
   if (!v || !v.issues || !v.issues.length) return "";
   const errs = v.issues.filter(i => i.level === "error");
   const warns = v.issues.filter(i => i.level === "warning");
   const row = i => `<li><b>${i.level === "error" ? "缺口" : "提醒"}</b> ${esc(i.message)}</li>`;
-  const cls = errs.length ? "err" : "warn";
-  return `<div class="banner ${cls}"><b>覆盖分级校验${errs.length ? "未通过" : "有提醒"}：${errs.length} 个覆盖缺口 / ${warns.length} 个提醒</b>
-    <ul class="gate-list">${[...errs, ...warns].slice(0, 8).map(row).join("")}</ul>
-    ${errs.length ? "缺口需求建议重新分解（换粒度/模板）或手动补任务并标注出处。" : ""}</div>`;
+  const bad = errs.length > 0;
+  return `<details class="gate-strip${bad ? " err" : ""}">
+    <summary>${bad ? "⚠" : "◆"} 覆盖校验：${errs.length} 个缺口 · ${warns.length} 个提醒<i>▸</i></summary>
+    <div class="gate-body">
+      <ul class="gate-list">${[...errs, ...warns].map(row).join("")}</ul>
+      ${bad ? `<div class="hint">缺口需求建议重新分解（换粒度/模板）或手动补任务并标注出处。</div>` : ""}
+    </div>
+  </details>`;
 }
 
 /* 计划导出：Markdown WBS / Mermaid 流程图，直接下载文件 */
@@ -2187,9 +2225,7 @@ async function exportPlan(kind) {
 
 function dynStripHtml() {
   const st = dynamicRunState();
-  if (!st.done.size && !st.fail.size && !st.running.size) {
-    return `<div class="dyn-strip off">计划态 · 点右上「演练推进」跑一遍，或点任务看「它不完成会阻塞谁」→「注入失败 → 重排」看流程自我修复。</div>`;
-  }
+  if (!st.done.size && !st.fail.size && !st.running.size) return ""; // 计划态不占行
   const blocked = blockedByFail(st);
   const fails = [...st.fail].slice(0, 4).join("、");
   return `<div class="dyn-strip"><b>运行态</b>
@@ -2197,7 +2233,7 @@ function dynStripHtml() {
     <span>未完成 <b style="color:#c0392b">${st.fail.size}</b>${fails ? "（" + esc(fails) + "）" : ""}</span>
     <span>阻塞 <b style="color:#b45309">${blocked.size}</b></span>
     <span>重排 <b>${state.replanCount || 0}</b> 次</span>
-    <span style="color:#7a869f">未完成任务的整条下游持续阻塞；重排把失败任务放回较早批次返工，下游批次整体顺延</span></div>`;
+    <span style="color:#7a869f">下游持续阻塞 · 重排将失败任务放回较早批次返工</span></div>`;
 }
 
 /* ---------------- DAG 绘制 ---------------- */
