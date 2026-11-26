@@ -735,6 +735,7 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(fp):
             return self._json({"ok": False, "error": "文件不存在"}, 404)
         with open(fp, "rb") as f:
+            # _send 自带 Cache-Control: no-store，页面迭代后刷新即生效
             self._send(200, f.read(), ctype)
 
 

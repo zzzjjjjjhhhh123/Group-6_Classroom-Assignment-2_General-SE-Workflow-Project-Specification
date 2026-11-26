@@ -817,6 +817,104 @@
     .workspace-main{min-height:calc(100vh - 280px)}
     .workspace-files{padding:10px}.workspace-project-head{padding:12px 14px}
   }
+
+  /* ==================== 编排页 v2：少卡片、强主次、可折叠 ==================== */
+  #pane-plan{max-width:1560px;margin:0 auto}
+  .plan-hero{padding:17px 20px 15px;margin-bottom:14px}
+  .hero-row{display:flex;align-items:flex-start;gap:18px}
+  .hero-eyebrow{font-size:10px;letter-spacing:1.1px;color:#98a1b0;text-transform:uppercase}
+  .hero-title{font-size:15px;font-weight:650;font-family:var(--mono);margin:3px 0 4px;letter-spacing:.2px}
+  .hero-meta{font-size:11.5px;color:var(--muted)}
+  .hero-meta b{color:#3d4a61;font-weight:600}
+  .hero-actions{margin-left:auto;display:flex;gap:8px;flex-shrink:0}
+  .hero-actions button{height:30px;padding:0 13px;font-size:12px;border-radius:8px}
+  .kpi-row{display:flex;flex-wrap:wrap;align-items:stretch;margin-top:14px;border-top:1px solid var(--line);padding-top:13px}
+  .kpi{padding:0 20px;border-left:1px solid var(--line);min-width:92px}
+  .kpi:first-child{padding-left:0;border-left:0}
+  .kpi b{display:block;font-size:18px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+  .kpi span{font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .kpi.accent b{color:var(--accent)}
+  .kpi.warn b{color:var(--warn)}
+  .kpi.danger b{color:var(--danger)}
+
+  .plan-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+  @media(min-width:1440px){ .plan-grid{grid-template-columns:minmax(0,1fr) 350px} }
+  .plan-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .plan-card{padding:14px 16px 12px;margin:0}
+  .plan-card-head{display:flex;align-items:center;gap:9px;margin-bottom:11px;flex-wrap:wrap}
+  .plan-card-head h4{margin:0;font-size:12.5px;font-weight:650;letter-spacing:.2px;color:#2b3f66}
+  .plan-card-head .sub{font-size:11px;color:var(--muted);font-weight:400}
+  .plan-tools{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .seg{display:inline-flex;background:#f4f6f9;border:1px solid var(--line);border-radius:8px;padding:2px;gap:1px}
+  .seg button{height:23px;padding:0 9px;border:0;background:transparent;border-radius:6px;font-size:11.5px;color:#6b7688;font-weight:400;line-height:1}
+  .seg button:hover{background:#eaeef5;color:#3d4a61}
+  .seg button.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.1)}
+  .seg + .seg{margin-left:0}
+  .plan-tools select{height:28px;min-width:0;font-size:11.5px;border-radius:8px;padding:4px 6px}
+
+  /* 批次条 */
+  .batch-item{display:grid;grid-template-columns:30px 1fr;gap:9px;padding:8px 0;border-bottom:1px dashed #eef1f6}
+  .batch-item:last-child{border-bottom:0;padding-bottom:0}
+  .batch-no{font-family:var(--mono);font-size:10.5px;color:#a4acba;padding-top:4px;text-align:right;font-variant-numeric:tabular-nums}
+  .batch-chips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+  .bchip{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2.5px 7px;border-radius:6px;
+    background:#f6f8fb;color:#3d4a61;border:1px solid transparent;cursor:pointer;white-space:nowrap;line-height:1.5}
+  .bchip:hover{background:#eef3ff;border-color:#d3dffa}
+  .bchip i{width:5px;height:5px;border-radius:50%;background:#bcc4d1;flex:0 0 5px}
+  .bchip.crit{background:#fdf6f5;color:#b23c37}
+  .bchip.ok{background:#eef7f3;color:#1c6b52}.bchip.ok i{background:#2f9e6f}
+  .bchip.fail{background:#fdecea;color:#b3382c}.bchip.fail i{background:#d64541}
+  .bchip.block{background:#fdf6e7;color:#96650f}.bchip.block i{background:#d8a13c}
+  .lanes{max-height:452px;overflow:auto;padding-right:4px;margin:0 -2px}
+
+  /* 关键路径竖链 */
+  .crit-flow{display:flex;flex-direction:column}
+  .crit-node{display:flex;gap:9px;align-items:flex-start;padding-bottom:9px}
+  .crit-node:last-child{padding-bottom:0}
+  .crit-node .cbar{display:flex;flex-direction:column;align-items:center;flex:0 0 12px;align-self:stretch}
+  .crit-node .cbar i{width:7px;height:7px;border-radius:50%;background:#d64541;margin-top:4px;box-shadow:0 0 0 3px #fdf3f2}
+  .crit-node .cbar s{flex:1;width:1px;background:#f0d8d6;min-height:12px;text-decoration:none}
+  .crit-node:last-child .cbar s{display:none}
+  .crit-node .ctext{flex:1;min-width:0;display:flex;align-items:baseline;gap:7px}
+  .crit-node b{font-family:var(--mono);font-size:10.5px;color:#b23c37;flex:0 0 auto}
+  .crit-node span{font-size:11.5px;color:#3d4a61;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crit-node em{font-style:normal;font-size:10.5px;color:#a4acba;margin-left:auto;flex:0 0 auto}
+
+  /* 折叠区 */
+  details.fold{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden}
+  details.fold > summary{cursor:pointer;list-style:none;padding:11px 14px;font-size:12.5px;color:#3d4a61;
+    display:flex;align-items:center;gap:8px;font-weight:500}
+  details.fold > summary::-webkit-details-marker{display:none}
+  details.fold > summary:before{content:"▸";color:#a4acba;font-size:10px;transition:transform .15s}
+  details.fold[open] > summary:before{transform:rotate(90deg)}
+  details.fold > summary .cnt{margin-left:auto;font-size:11px;color:#98a1b0;font-weight:400}
+  details.fold .fold-body{padding:0 14px 14px}
+  details.fold .fold-body table{font-size:12px}
+
+  .dag-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:11px;color:var(--muted)}
+  .dag-foot .legend{margin:0}
+  .dag-foot #heatLegendBox{display:flex;align-items:center;gap:10px}
+  .plan-card .dagwrap{max-height:min(70vh,660px)}
+
+  /* 任务详情抽屉 */
+  .task-drawer{position:fixed;top:0;right:0;height:100vh;width:432px;max-width:94vw;background:#fff;
+    border-left:1px solid var(--line);box-shadow:-24px 0 64px rgba(16,24,40,.14);
+    transform:translateX(103%);transition:transform .26s cubic-bezier(.4,0,.2,1);
+    z-index:70;overflow:auto;padding:18px 20px 28px;display:block;margin:0;border-radius:0}
+  .task-drawer.open{transform:none}
+  .task-drawer h4{margin:0 0 14px;font-size:14px;line-height:1.45;padding-right:34px}
+  .task-drawer h4 .sub{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:3px}
+  .task-drawer .kv{grid-template-columns:84px 1fr;gap:8px 12px}
+  .dw-close{position:absolute;top:16px;right:16px;width:26px;height:26px;padding:0;border:0;border-radius:7px;
+    background:#f4f6f9;color:#6b7688;font-size:15px;line-height:1;display:grid;place-items:center}
+  .dw-close:hover{background:#e9edf4;color:var(--ink)}
+  .drawer-mask{position:fixed;inset:0;background:rgba(16,24,40,.16);opacity:0;pointer-events:none;
+    transition:opacity .2s;z-index:65}
+  .drawer-mask.on{opacity:1;pointer-events:auto}
+  @media(max-width:720px){
+    .kpi{padding:0 14px;min-width:78px}.hero-row{flex-wrap:wrap}.hero-actions{margin-left:0}
+    .task-drawer{width:94vw}
+  }
 </style>
 </head>
 <body>
@@ -1814,104 +1912,137 @@ function renderPlan() {
   const st = p.stats || {};
   const byId = Object.fromEntries(state.tasks.map(t => [t.task_id, t]));
   const critSet = new Set(p.critical_path || []);
+  const rst = dynamicRunState();
+  const blkRun = blockedByFail(rst);
+  const stateOf = id => rst.fail.has(id) ? "fail" : blkRun.has(id) ? "block" : rst.done.has(id) ? "ok" : "";
+  const cp = p.critical_path || [];
+  const blockedList = p.blocked || [];
+  const stalled = st.blocked_count || blockedList.length;
 
   $("#planBody").innerHTML = `
     ${p.valid ? "" : `<div class="banner err">计划未通过校验，以下问题需先修正：<br>${p.errors.map(esc).join("<br>")}</div>`}
-    <div class="card">
-      <h4>${esc(p.plan_id)}<span class="sub">策略：${esc(strategyLabel(p.strategy))} · 生成于 ${esc(p.generated_at)}</span>
-        <span style="margin-left:auto"><button id="simFailBtn" class="ghost">⚡ 注入失败→动态重排</button><button id="simBtn" class="ghost">▷ 演练推进</button></span></h4>
-      <div class="stats">
-        <div class="stat"><b>${st.task_count || 0}</b><span>任务总数</span></div>
-        <div class="stat"><b>${st.batch_count || 0}</b><span>执行批次</span></div>
-        <div class="stat"><b>${st.max_parallel_width || 0}</b><span>最大并行宽度</span></div>
-        <div class="stat"><b>${st.total_effort_days || 0}</b><span>总工作量（人日）</span></div>
-        <div class="stat"><b>${st.critical_path_days || 0}</b><span>关键路径（人日）</span></div>
-        <div class="stat"><b>${st.max_slack_days || 0}</b><span>最大任务时差（人日）</span></div>
-        <div class="stat"><b>${st.blocked_count || 0}</b><span>未进入批次</span></div>
+    <section class="card plan-hero">
+      <div class="hero-row">
+        <div>
+          <div class="hero-eyebrow">编排计划</div>
+          <div class="hero-title">${esc(p.plan_id)}</div>
+          <div class="hero-meta"><b>${esc(strategyLabel(p.strategy))}</b> 策略 · 生成于 ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</div>
+        </div>
+        <div class="hero-actions">
+          <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
+          <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
+        </div>
       </div>
-    </div>
-
-    <div class="card">
-      <h4>任务依赖图<span class="sub">默认按类型分组；悬停卡片只看相关连线，点击任务行看详情</span>
-        <span style="margin-left:auto">
-          <select id="viewMode" class="heat-select" style="margin-right:6px">
-            <option value="kind"${state.viewMode === "kind" ? " selected" : ""}>视图：按类型分组</option>
-            <option value="batch"${state.viewMode === "batch" ? " selected" : ""}>视图：按批次分组</option>
-            <option value="single"${state.viewMode === "single" ? " selected" : ""}>视图：单任务</option>
-          </select>
-          <select id="edgeMode" class="heat-select" style="margin-right:6px">
-            <option value="all"${state.edgeMode === "all" ? " selected" : ""}>连线：全部</option>
-            <option value="crit"${state.edgeMode === "crit" ? " selected" : ""}>连线：仅关键路径</option>
-          </select>
-          <select id="dagDir" class="heat-select">
-            <option value="s"${state.dagDir === "s" ? " selected" : ""}>布局：迂回（S 型）</option>
-            <option value="v"${state.dagDir === "v" ? " selected" : ""}>布局：纵向（上→下）</option>
-            <option value="h"${state.dagDir === "h" ? " selected" : ""}>布局：横向（左→右）</option>
-          </select>
-          <select id="heatMode" class="heat-select">
-          <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力：关闭</option>
-          <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>热力：工作量（人日）</option>
-          <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>热力：被依赖数</option>
-          <option value="run"${state.heatMode === "run" ? " selected" : ""}>热力：执行状态（需运行数据）</option>
-        </select></span></h4>
-      ${dynStripHtml()}
-      <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
-      <div class="heat-legend" id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</div>
-      <div class="hint" style="margin-top:8px">分组视图：组间一条箭头表示存在依赖（×N 为内部依赖数），组内任务按排期顺序排列；单任务视图只画必要依赖且悬停可聚焦。图宽超过可视区时可左右拖动底部滚动条。</div>
-      <div class="legend">
-        ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
-        <span><i style="background:#c0392b"></i>关键路径</span>
-        <span><i style="background:#fff;border:1px dashed #b45309"></i>待确认/阻塞</span>
-        ${state.impactReqId ? `<span><i style="background:#0f766e"></i>需求直接关联</span><span><i style="background:#7c3aed"></i>依赖下游</span>` : ""}
+      <div class="kpi-row">
+        <div class="kpi"><b>${st.task_count || 0}</b><span>任务</span></div>
+        <div class="kpi"><b>${st.batch_count || 0}</b><span>批次</span></div>
+        <div class="kpi"><b>${st.max_parallel_width || 0}</b><span>最大并行</span></div>
+        <div class="kpi"><b>${st.total_effort_days || 0}</b><span>总工作量 · 人日</span></div>
+        <div class="kpi accent"><b>${st.critical_path_days || 0}</b><span>关键路径 · 人日</span></div>
+        <div class="kpi ${stalled ? "danger" : ""}"><b>${stalled}</b><span>未进入批次</span></div>
       </div>
-    </div>
+    </section>
 
-    <div class="card">
-      <h4>执行批次（泳道）<span class="sub">同一批次内任务可并行；批次之间有依赖，必须顺序推进</span></h4>
-      ${(p.batches || []).map(b => `
-        <div class="lane">
-          <div class="lane-id"><b>第 ${b.batch_index} 批</b>${b.task_ids.length} 个任务<br>并行 ≤ ${b.parallel_limit}</div>
-          <div class="lane-body">
-            ${b.task_ids.map(id => {
-              const t = byId[id] || {title: id, kind: "backend"};
-              return `<span class="tchip ${critSet.has(id) ? "crit" : ""}" data-task="${id}">
-                <i class="dot" style="background:${KIND_COLOR[t.kind] || "#888"}"></i>
-                <b class="src">${esc(id)}</b> ${esc(t.title.length > 18 ? t.title.slice(0, 17) + "…" : t.title)}
-                <span class="src">${esc(t.suggested_role || "")}</span></span>`;
+    <div class="plan-grid">
+      <section class="card plan-card">
+        <div class="plan-card-head">
+          <h4>依赖图</h4>
+          <span class="sub">悬停卡片只看相关连线，点击任务看详情</span>
+          <div class="plan-tools">
+            <div class="seg" id="segView">
+              <button type="button" data-v="kind" class="${state.viewMode === "kind" ? "on" : ""}">按类型</button>
+              <button type="button" data-v="batch" class="${state.viewMode === "batch" ? "on" : ""}">按批次</button>
+              <button type="button" data-v="single" class="${state.viewMode === "single" ? "on" : ""}">单任务</button>
+            </div>
+            <div class="seg" id="segDir">
+              <button type="button" data-v="s" class="${state.dagDir === "s" ? "on" : ""}">迂回</button>
+              <button type="button" data-v="v" class="${state.dagDir === "v" ? "on" : ""}">纵向</button>
+              <button type="button" data-v="h" class="${state.dagDir === "h" ? "on" : ""}">横向</button>
+            </div>
+            <div class="seg" id="segEdge">
+              <button type="button" data-v="all" class="${state.edgeMode === "all" ? "on" : ""}">全部连线</button>
+              <button type="button" data-v="crit" class="${state.edgeMode === "crit" ? "on" : ""}">仅关键</button>
+            </div>
+            <select id="heatMode" class="heat-select" title="热力着色">
+              <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力关闭</option>
+              <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>工作量热力</option>
+              <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>被依赖热力</option>
+              <option value="run"${state.heatMode === "run" ? " selected" : ""}>执行状态热力</option>
+            </select>
+          </div>
+        </div>
+        ${dynStripHtml()}
+        <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
+        <div class="dag-foot">
+          <span class="legend">
+            ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
+            <span><i style="background:#c0392b"></i>关键路径</span>
+          </span>
+          <span id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</span>
+        </div>
+      </section>
+
+      <div class="plan-side">
+        <section class="card plan-card">
+          <div class="plan-card-head">
+            <h4>执行批次</h4>
+            <span class="sub">${st.batch_count || 0} 批 · 并行 ≤ ${st.max_parallel_width || 1}</span>
+          </div>
+          <div class="lanes">
+            ${(p.batches || []).map(b => `
+              <div class="batch-item" title="${esc(b.rationale || "")}">
+                <div class="batch-no">${String(b.batch_index).padStart(2, "0")}</div>
+                <div class="batch-chips">
+                  ${b.task_ids.map(id => {
+                    const t = byId[id] || {title: id, kind: "backend"};
+                    const so = stateOf(id);
+                    const title = t.title.length > 12 ? t.title.slice(0, 11) + "…" : t.title;
+                    return `<span class="bchip ${so}${critSet.has(id) ? " crit" : ""}" data-task="${id}">
+                      <i style="${so ? "" : "background:" + (KIND_COLOR[t.kind] || "#888")}"></i><b class="src" style="color:inherit">${esc(id)}</b> ${esc(title)}</span>`;
+                  }).join("")}
+                </div>
+              </div>`).join("") || `<div class="hint">没有可执行批次</div>`}
+          </div>
+        </section>
+
+        <section class="card plan-card">
+          <div class="plan-card-head">
+            <h4>关键路径</h4>
+            <span class="sub">${cp.length} 个任务 · ${st.critical_path_days || 0} 人日</span>
+          </div>
+          ${cp.length ? `<div class="crit-flow">
+            ${cp.map(id => {
+              const t = byId[id] || {};
+              return `<div class="crit-node" data-task="${id}">
+                <div class="cbar"><i></i><s></s></div>
+                <div class="ctext"><b>${esc(id)}</b><span>${esc(t.title || "")}</span><em>${esc(t.estimate_days || "")}d</em></div>
+              </div>`;
             }).join("")}
           </div>
-          <div class="lane-body" style="grid-column:2;color:var(--muted);font-size:11px">${esc(b.rationale || "")}</div>
-        </div>`).join("")}
-    </div>
+          <div class="hint" style="margin-top:10px">按批次排布的理论工期约 ${st.scheduled_wall_days || 0} 人日，并行节省 ${st.parallel_saving_days || 0} 人日；链外任务最多可浮动 ${st.max_slack_days || 0} 人日不影响总工期。</div>`
+          : `<div class="hint">无关键路径（任务为空或全部被阻塞）。</div>`}
+        </section>
 
-    <div class="card">
-      <h4>关键路径<span class="sub">工期压不下去的根本原因；想缩短总工期只能优化这条链</span></h4>
-      ${(p.critical_path || []).length
-        ? `<div class="lane-body">${p.critical_path.map((id, i) => {
-            const t = byId[id] || {};
-            return `${i ? '<span style="color:var(--muted)">→</span>' : ""}<span class="tchip crit" data-task="${id}"><b class="src">${esc(id)}</b> ${esc(t.title || "")}</span>`;
-          }).join("")}</div>
-          <div class="hint" style="margin-top:8px">累计 ${st.critical_path_days || 0} 人日；按批次排布的理论工期约 ${st.scheduled_wall_days || 0} 人日，并行节省 ${st.parallel_saving_days || 0} 人日；链外任务最大可浮动 ${st.max_slack_days || 0} 人日不影响总工期。</div>`
-        : `<div class="hint">无关键路径（任务为空或全部被阻塞）。</div>`}
-    </div>
+        <details class="fold"${blockedList.length ? " open" : ""}>
+          <summary>未进入批次<span class="cnt">${blockedList.length}</span></summary>
+          <div class="fold-body">
+            ${blockedList.length
+              ? `<table><tbody>${blockedList.map(b => `<tr><td class="src" style="width:64px">${esc(b.task_id)}</td>
+                  <td>${esc((byId[b.task_id] || {}).title || "—")}<span class="dim">${esc(b.reason)}</span></td></tr>`).join("")}</tbody></table>`
+              : `<div class="hint">全部任务都进入了批次。</div>`}
+          </div>
+        </details>
 
-    <div class="card">
-      <h4>未进入批次的任务<span class="sub">待确认 / 循环依赖 / 依赖缺失 / 被前置阻塞</span></h4>
-      ${(p.blocked || []).length
-        ? `<table><thead><tr><th style="width:70px">任务</th><th style="width:180px">任务名</th><th>阻塞原因</th></tr></thead><tbody>
-            ${p.blocked.map(b => `<tr><td class="src">${esc(b.task_id)}</td><td>${esc((byId[b.task_id] || {}).title || "—")}</td>
-            <td><span class="tag blocked">阻塞</span> ${esc(b.reason)}</td></tr>`).join("")}
-          </tbody></table>`
-        : `<div class="hint">全部任务都进入了批次。</div>`}
-    </div>
-
-    <div class="card">
-      <h4>编排依据<span class="sub">这些是"为什么这么排"的可核验说明</span></h4>
-      <ul class="rationale">${(p.rationale || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+        <details class="fold">
+          <summary>编排依据<span class="cnt">${(p.rationale || []).length}</span></summary>
+          <div class="fold-body"><ul class="rationale">${(p.rationale || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
+        </details>
+      </div>
     </div>
 
     <div id="planDiffBox"></div>
-    <div class="card" id="taskDetail" style="display:none"></div>`;
+    <div class="task-drawer" id="taskDetail"></div>
+    <div class="drawer-mask" id="drawerMask"></div>`;
 
   $("#planBody").querySelectorAll("[data-task]").forEach(el => {
     el.onclick = () => showTaskDetail(el.dataset.task);
@@ -1922,12 +2053,19 @@ function renderPlan() {
   if (simFail) simFail.onclick = injectFailAndReplan;
   const heatSel = $("#heatMode");
   if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
-  const edgeSel = $("#edgeMode");
-  if (edgeSel) edgeSel.onchange = () => { state.edgeMode = edgeSel.value; renderPlan(); };
-  const viewSel = $("#viewMode");
-  if (viewSel) viewSel.onchange = () => { state.viewMode = viewSel.value; renderPlan(); };
-  const dirSel = $("#dagDir");
-  if (dirSel) dirSel.onchange = () => { state.dagDir = dirSel.value; renderPlan(); };
+  const segBind = (sel, key) => {
+    const box = $(sel);
+    if (!box) return;
+    box.querySelectorAll("button").forEach(b => b.onclick = () => {
+      state[key] = b.dataset.v;
+      renderPlan();
+    });
+  };
+  segBind("#segView", "viewMode");
+  segBind("#segDir", "dagDir");
+  segBind("#segEdge", "edgeMode");
+  const mask = $("#drawerMask");
+  if (mask) mask.onclick = closeTaskDetail;
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1975,7 +2113,7 @@ function blockedByFail(st) {
 function dynStripHtml() {
   const st = dynamicRunState();
   if (!st.done.size && !st.fail.size && !st.running.size) {
-    return `<div class="dyn-strip off">当前是计划态：点「演练推进」跑一遍，或点任意任务行看「它不完成会阻塞谁」，再「注入失败 → 动态重排」看流程怎么自我修复。</div>`;
+    return `<div class="dyn-strip off">计划态 · 点右上「演练推进」跑一遍，或点任务看「它不完成会阻塞谁」→「注入失败 → 重排」看流程自我修复。</div>`;
   }
   const blocked = blockedByFail(st);
   const fails = [...st.fail].slice(0, 4).join("、");
@@ -1995,7 +2133,7 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
   const groups = [];
   if (mode === "batch") {
     const bs = ((plan && plan.batches) || []).filter(b => (b.task_ids || []).some(id => byId[id]));
-    bs.forEach(b => groups.push({key: "b" + b.batch_index, name: "批次 " + (Number(b.batch_index) + 1), ids: b.task_ids.filter(id => byId[id]), color: "#64748b"}));
+    bs.forEach(b => groups.push({key: "b" + b.batch_index, name: "批次 " + Number(b.batch_index), ids: b.task_ids.filter(id => byId[id]), color: "#64748b"}));
     const inPlan = new Set(groups.flatMap(g => g.ids));
     const rest = tasks.filter(t => !inPlan.has(t.task_id)).map(t => t.task_id);
     if (rest.length) groups.push({key: "brest", name: "阻塞 / 未排期", ids: rest, color: "#d8a13c"});
@@ -2084,7 +2222,11 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
     });
   } else {
     // 迂回（S 型）：层依次填入行，行宽超限则换行，行方向左右交替
-    const gapX = 64, gapY = 66, BUDGET = 950;
+    // 行宽预算跟着容器实际宽度走，宽屏多放一层、窄屏自动折行，避免横向滚动
+    const gapX = 64, gapY = 66;
+    const dagBoxEl = document.getElementById("dagBox");
+    const measured = dagBoxEl ? dagBoxEl.clientWidth : 0;
+    const BUDGET = Math.max(300, (measured > 320 ? measured : Math.min(window.innerWidth - 680, 980)) - 56);
     const rows = [];
     let cur = [], w = 0;
     for (let lv = 1; lv <= maxLv; lv++) {
@@ -2357,13 +2499,13 @@ function showTaskDetail(id) {
   const refs = (t.source_refs || []).map(r =>
     `<div><span class="tag">${esc(r.req_id)}</span> <span class="src">${esc(r.section)}${r.line ? " · L" + r.line : ""}</span><br><span class="src">「${esc(r.quote || "")}」</span></div>`
   ).join("") || `<span class="tag pending">无出处</span>`;
-  box.style.display = "block";
   const ds = downstreamSet(id);
   const dsList = [...ds];
   const impactHtml = ds.size
     ? `<b style="color:#b45309">${ds.size}</b> 个下游任务要等它（不完成则全部阻塞）：<span class="src">${dsList.slice(0, 8).join("、")}${ds.size > 8 ? " 等" : ""}</span>`
     : `<span class="src">叶子任务，无下游依赖</span>`;
   box.innerHTML = `
+    <button class="dw-close" id="dwCloseBtn" type="button" title="关闭">×</button>
     <h4>${esc(t.task_id)} ${esc(t.title)}<span class="sub">${KIND_ZH[t.kind]} · ${esc(t.suggested_role)} · ${t.estimate_days} 人日 · <span class="tag ${t.priority[1] === "0" ? "p0" : t.priority[1] === "1" ? "p1" : "p2"}">${t.priority}</span></span></h4>
     <div class="kv">
       <div class="k">模块</div><div>${esc(t.module)}</div>
@@ -2371,13 +2513,24 @@ function showTaskDetail(id) {
       <div class="k">交付物</div><div>${esc(t.deliverable || "—")}</div>
       <div class="k">验收标准</div><div>${(t.acceptance_criteria || []).map(c => "· " + esc(c)).join("<br>") || "—"}</div>
       <div class="k">依赖</div><div>${(t.depends_on || []).join(", ") || "无"}</div>
-      <div class="k">影响面</div><div>${impactHtml}<div style="margin-top:6px"><button class="mini-btn" id="failThisBtn" data-id="${esc(id)}">模拟它未完成 → 自动重排</button></div></div>
+      <div class="k">影响面</div><div>${impactHtml}<div style="margin-top:7px"><button class="mini-btn" id="failThisBtn" data-id="${esc(id)}">模拟它未完成 → 自动重排</button></div></div>
       <div class="k">出处</div><div>${refs}</div>
       <div class="k">状态</div><div><span class="tag ${t.status}">${STATUS_ZH[t.status] || t.status}</span> ${esc(t.pending_reason || "")}</div>
     </div>`;
   const fb = box.querySelector("#failThisBtn");
-  if (fb) fb.onclick = () => injectFailAndReplan(fb.dataset.id);
-  box.scrollIntoView({behavior: "smooth", block: "nearest"});
+  if (fb) fb.onclick = () => { closeTaskDetail(); injectFailAndReplan(fb.dataset.id); };
+  const cb = box.querySelector("#dwCloseBtn");
+  if (cb) cb.onclick = closeTaskDetail;
+  box.classList.add("open");
+  const mask = $("#drawerMask");
+  if (mask) mask.classList.add("on");
+}
+
+function closeTaskDetail() {
+  const box = $("#taskDetail");
+  if (box) box.classList.remove("open");
+  const mask = $("#drawerMask");
+  if (mask) mask.classList.remove("on");
 }
 
 function renderPlanDiff(diff) {
@@ -2667,7 +2820,7 @@ function heatNodeFill(heat, tid) {
 }
 
 function heatLegend(heat) {
-  if (!heat) return `<span>热力关闭：节点按任务类型着色。</span>`;
+  if (!heat) return `<span style="color:#a4acba">热力关闭</span>`;
   if (heat.discrete) {
     return `<span><i style="background:#dc2626"></i>失败</span><span><i style="background:#f59e0b"></i>返工过</span><span><i style="background:#d1e7dd"></i>已完成</span><span><i style="background:#fef3c7"></i>执行中</span><span><i style="background:#f1f5f9"></i>未执行</span>`;
   }

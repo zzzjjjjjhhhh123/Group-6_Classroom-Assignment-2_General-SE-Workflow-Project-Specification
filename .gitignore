@@ -13,3 +13,9 @@ demo_server.log
 
 # 汇报 PPT 的构建脚本与素材（含 node_modules、截图，体积上百 MB）
 _ppt/
+
+# 设计审阅用的临时截图脚本与产物
+_shot*
+_crop*
+_edgetmp*
+_check.js
