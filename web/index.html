@@ -140,6 +140,11 @@
   .node{cursor:pointer}
   .node rect{transition:.15s}
   .node:hover rect{filter:brightness(.96)}
+  svg.dag .edge{transition:opacity .15s}
+  svg.dag.focusing .edge{opacity:.05}
+  svg.dag.focusing .edge.hl{opacity:.95}
+  svg.dag.focusing .node{opacity:.18}
+  svg.dag.focusing .node.hl{opacity:1}
   .impact-direct td{background:#e8f7f4 !important}
   .impact-direct td:first-child{box-shadow:inset 3px 0 #0f766e}
   .impact-downstream td{background:#f2edff !important}
@@ -969,6 +974,7 @@ const state = {
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
   heatMode: "off", runEventsCache: null,
   templateKey: "", templates: [],
+  edgeMode: "all",
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1818,8 +1824,13 @@ function renderPlan() {
     </div>
 
     <div class="card">
-      <h4>任务依赖图<span class="sub">按拓扑层级从左到右排布，红线为关键路径，点击节点看详情</span>
-        <span style="margin-left:auto"><select id="heatMode" class="heat-select">
+      <h4>任务依赖图<span class="sub">悬停节点可只看与它相关的连线；红线为关键路径，点击节点看详情</span>
+        <span style="margin-left:auto">
+          <select id="edgeMode" class="heat-select" style="margin-right:6px">
+            <option value="all"${state.edgeMode === "all" ? " selected" : ""}>连线：全部</option>
+            <option value="crit"${state.edgeMode === "crit" ? " selected" : ""}>连线：仅关键路径</option>
+          </select>
+          <select id="heatMode" class="heat-select">
           <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力：关闭</option>
           <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>热力：工作量（人日）</option>
           <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>热力：被依赖数</option>
@@ -1827,7 +1838,7 @@ function renderPlan() {
         </select></span></h4>
       <div class="dagwrap" id="dagBox">${renderDag(state.tasks, p, byId, critSet)}</div>
       <div class="heat-legend" id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</div>
-      <div class="hint" style="margin-top:8px">图宽超过可视区时可左右拖动底部滚动条；悬停节点可查看任务详情，点击需求表中的行可高亮关联任务。</div>
+      <div class="hint" style="margin-top:8px">只画必要依赖（间接依赖不重复画线）；图宽超过可视区时可左右拖动底部滚动条，点击需求表中的行可高亮关联任务。</div>
       <div class="legend">
         ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
         <span><i style="background:#c0392b"></i>关键路径</span>
@@ -1892,6 +1903,8 @@ function renderPlan() {
   if (simFail) simFail.onclick = injectFailAndReplan;
   const heatSel = $("#heatMode");
   if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
+  const edgeSel = $("#edgeMode");
+  if (edgeSel) edgeSel.onchange = () => { state.edgeMode = edgeSel.value; renderPlan(); };
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1923,6 +1936,24 @@ function renderDag(tasks, plan, byId, critSet) {
 
   const cols = {};
   ids.forEach(id => (cols[level[id]] = cols[level[id]] || []).push(id));
+
+  // 列内重心排序：按依赖方的行位置排，减少连线交叉
+  const rowOf = {};
+  Object.keys(cols).sort((a, b) => a - b).forEach(lv => cols[lv].forEach((id, i) => { if (rowOf[id] == null) rowOf[id] = i; }));
+  const depsOf = {};
+  tasks.forEach(t => depsOf[t.task_id] = (t.depends_on || []).filter(d => byId[d] && !blockedSet.has(d)));
+  for (let pass = 0; pass < 2; pass++) {
+    Object.keys(cols).sort((a, b) => a - b).forEach(lv => {
+      cols[lv].sort((x, y) => {
+        const dx = depsOf[x].map(d => rowOf[d]).filter(v => v != null);
+        const dy = depsOf[y].map(d => rowOf[d]).filter(v => v != null);
+        return (dx.length ? dx.reduce((s, v) => s + v, 0) / dx.length : rowOf[x])
+             - (dy.length ? dy.reduce((s, v) => s + v, 0) / dy.length : rowOf[y]);
+      });
+      cols[lv].forEach((id, i) => rowOf[id] = i);
+    });
+  }
+
   const NW = 190, NH = 62, GX = 96, GY = 22, PAD = 30;
   const maxRows = Math.max(...Object.values(cols).map(c => c.length), 1);
   const width = PAD * 2 + Object.keys(cols).length * (NW + GX) - GX;
@@ -1934,17 +1965,45 @@ function renderDag(tasks, plan, byId, critSet) {
     });
   });
 
-  const edges = [];
+  // 传递约简：若存在 d⇒…⇒t 的间接路径，则丢弃直接边 d→t（线少一半，图才清楚）
+  const reaches = (from, to) => {
+    const seen = new Set([from]);
+    const stack = [...depsOf[from]];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === to) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      (depsOf[cur] || []).forEach(d => stack.push(d));
+    }
+    return false;
+  };
+  let kept = [];
   tasks.forEach(t => (t.depends_on || []).forEach(d => {
     if (!pos[d] || !pos[t.task_id]) return;
-    const a = pos[d], b = pos[t.task_id];
-    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2;
-    const crit = critSet.has(t.task_id) && critSet.has(d);
-    const mx = (x1 + x2) / 2;
-    edges.push(`<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
-      fill="none" stroke="${crit ? "#d64541" : "#e3e6ec"}" stroke-width="${crit ? 2 : 1.2}"
-      marker-end="url(#${crit ? "arrR" : "arr"})" opacity="${crit ? .95 : .7}"/>`);
+    const redundant = depsOf[d].filter(x => x !== t.task_id).some(x => reaches(x, t.task_id));
+    if (!redundant) kept.push([d, t.task_id]);
   }));
+  if (state.edgeMode === "crit") {
+    const only = kept.filter(([d, t]) => critSet.has(d) && critSet.has(t));
+    if (only.length) kept = only;
+  }
+
+  // 入边在目标左侧上下错开，避免箭头叠在同一点
+  const inCnt = {}, slot = {};
+  kept.forEach(([, to]) => inCnt[to] = (inCnt[to] || 0) + 1);
+  const edges = kept.map(([d, target]) => {
+    const a = pos[d], b = pos[target];
+    const n = inCnt[target];
+    const k = (slot[target] = slot[target] == null ? 0 : slot[target] + 1);
+    const spread = n > 1 ? ((k / (n - 1)) - .5) * 26 : 0;
+    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2 + spread;
+    const crit = critSet.has(target) && critSet.has(d);
+    const mx = (x1 + x2) / 2;
+    return `<path class="edge" data-from="${d}" data-to="${target}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
+      fill="none" stroke="${crit ? "#d64541" : "#e4e8ef"}" stroke-width="${crit ? 2 : 1.1}"
+      marker-end="url(#${crit ? "arrR" : "arr"})" opacity="${crit ? .95 : .42}"/>`;
+  });
 
   const impact = requirementImpact();
   const heat = dagHeatData(tasks);
@@ -2331,6 +2390,27 @@ function renderDagOnly() {
   const leg = $("#heatLegendBox");
   if (leg) leg.innerHTML = heatLegend(heat);
   box.querySelectorAll("[data-task]").forEach(el => el.onclick = () => showTaskDetail(el.dataset.task));
+  // 悬停节点：只亮与它直接相连的边和邻接节点，其余压暗（解决线多看不清）
+  const dag = box.querySelector("svg.dag");
+  if (dag) {
+    dag.querySelectorAll(".node").forEach(n => {
+      n.addEventListener("pointerenter", () => {
+        dag.classList.add("focusing");
+        n.classList.add("hl");
+        const id = n.dataset.task;
+        dag.querySelectorAll(`.edge[data-from="${id}"],.edge[data-to="${id}"]`).forEach(e => {
+          e.classList.add("hl");
+          const other = e.dataset.from === id ? e.dataset.to : e.dataset.from;
+          const on = dag.querySelector(`.node[data-task="${other}"]`);
+          if (on) on.classList.add("hl");
+        });
+      });
+      n.addEventListener("pointerleave", () => {
+        dag.classList.remove("focusing");
+        dag.querySelectorAll(".hl").forEach(x => x.classList.remove("hl"));
+      });
+    });
+  }
 }
 
 async function openRunReview(runId) {
