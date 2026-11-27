@@ -890,9 +890,12 @@
     background:#f6f8fb;color:#3d4a61;border:1px solid transparent;cursor:pointer;white-space:nowrap;line-height:1.5}
   .bchip:hover{background:#eef3ff;border-color:#d3dffa}
   .bchip i{width:5px;height:5px;border-radius:50%;background:#bcc4d1;flex:0 0 5px}
-  .bchip.crit{background:#fdf6f5;color:#b23c37}
-  .bchip.ok{background:#eef7f3;color:#1c6b52}.bchip.ok i{background:#2f9e6f}
-  .bchip.fail{background:#fdecea;color:#b3382c}.bchip.fail i{background:#d64541}
+  .bchip.crit{background:#fbfbfc;color:#a63a33;box-shadow:inset 2px 0 0 #d88a83}
+  .bchip.crit:hover{background:#fdf3f2;border-color:#eed3d0}
+  .bchip.ok{background:#fbfbfc;color:#2a6b52;box-shadow:inset 2px 0 0 #8fc6ab}
+  .bchip.ok i{background:#2f9e6f}
+  .bchip.fail{background:#fdecea;color:#b3382c;border-color:#f3c8c4}
+  .bchip.fail i{background:#d64541}
   .bchip.block{background:#fdf6e7;color:#96650f}.bchip.block i{background:#d8a13c}
   .lanes{max-height:452px;overflow:auto;padding-right:4px;margin:0 -2px}
 
@@ -921,7 +924,8 @@
   details.fold .fold-body table{font-size:12px}
 
   .dag-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:11px;color:var(--muted)}
-  .dag-foot .legend{margin:0}
+  .dag-foot .legend{margin:0;gap:9px;font-size:10.5px;color:#8d97a9}
+  .dag-foot .legend i{width:7px;height:7px;margin-right:4px;border-radius:2px}
   .dag-foot #heatLegendBox{display:flex;align-items:center;gap:10px}
   .plan-card .dagwrap{max-height:min(70vh,660px)}
 
@@ -2324,7 +2328,10 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
     let y = PAD;
     const rowY = {};
     for (let lv = 1; lv <= maxLv; lv++) { rowY[lv] = y; y += Math.max(...cols[lv].map(sizeOf)) + GAP; }
-    W = Math.max(...Object.values(cross), 80) + PAD * 2;
+    const naturalW2 = Math.max(...Object.values(cross), 80) + PAD * 2;
+    const dagBoxEl2 = document.getElementById("dagBox");
+    const m2 = dagBoxEl2 && dagBoxEl2.clientWidth > 320 ? dagBoxEl2.clientWidth - 4 : 0;
+    W = Math.max(naturalW2, Math.min(m2 || naturalW2, 1240));
     H = y - GAP + PAD;
     Object.entries(cols).forEach(([lv, gs]) => {
       let x = PAD + (W - PAD * 2 - cross[lv]) / 2;
@@ -2336,7 +2343,7 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
   } else {
     // 迂回（S 型）：层依次填入行，行宽超限则换行，行方向左右交替
     // 行宽预算跟着容器实际宽度走，宽屏多放一层、窄屏自动折行，避免横向滚动
-    const gapX = 64, gapY = 66;
+    const gapX = 56, gapY = 54;
     const dagBoxEl = document.getElementById("dagBox");
     const measured = dagBoxEl ? dagBoxEl.clientWidth : 0;
     const BUDGET = Math.max(300, (measured > 320 ? measured : Math.min(window.innerWidth - 680, 980)) - 56);
@@ -2350,7 +2357,10 @@ function renderDagGrouped(tasks, plan, byId, critSet, mode) {
     }
     if (cur.length) rows.push(cur);
     const rowHs = rows.map(r => Math.max(...r.map(lv => cross[lv])));
-    W = Math.max(...rows.map(r => r.length * CW + (r.length - 1) * gapX), 80) + PAD * 2;
+    const naturalW = Math.max(...rows.map(r => r.length * CW + (r.length - 1) * gapX), 80) + PAD * 2;
+    // 宽屏时把画布拉到容器宽，行内容已居中，避免整团卡片堆在左侧、右边大片留白
+    const targetW = measured > 320 ? measured - 4 : naturalW;
+    W = Math.max(naturalW, Math.min(targetW, 1240));
     H = rowHs.reduce((s, h) => s + h, 0) + (rows.length - 1) * gapY + PAD * 2 + 30;
     let y = PAD;
     rows.forEach((row, ri) => {
