@@ -397,6 +397,20 @@
   .runs-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
   .runs-toolbar select{flex:1;min-width:240px;padding:7px 9px;border:1px solid #d9e0ec;border-radius:8px;background:#fff;font-size:11.5px;color:#2b3f66}
   .runs-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:10px 0}
+  .exec-output{border:1px solid #dfe6f2;border-radius:10px;background:#fbfcff;padding:10px 14px;margin:10px 0}
+  .exec-output .exec-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+  .exec-output .exec-head b{color:#2b3f66}
+  .exec-output .tt{background:#e8f0fd;border-radius:6px;padding:2px 7px;font-size:10.5px;color:#4a5780;white-space:nowrap}
+  .exec-output .tt.bad{background:#fdecec;color:#a33d3d}
+  .exec-output .tt.ok{background:#e9f7ee;color:#2e7d4f}
+  .exec-files{display:flex;flex-direction:column;gap:4px}
+  .exec-file{display:flex;align-items:center;gap:8px;font-size:12px;color:#34415b;padding:3px 6px;border-radius:6px}
+  .exec-file:hover{background:#f1f5fd}
+  .exec-file.entry{background:#f2f6ff;font-weight:600}
+  .exec-file-name{flex:1;font-family:var(--font-mono,monospace);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .exec-file button{font-size:10.5px;padding:2px 9px;border-radius:6px;border:1px solid #cdd7ea;background:#fff;color:#3c4f74;cursor:pointer}
+  .exec-file button:hover{border-color:#7d93e0;color:#3b5bdb}
+  .exec-file button.accent{background:#3b5bdb;border-color:#3b5bdb;color:#fff}
   .metric{padding:9px 11px;border:1px solid #e2e7f0;border-radius:10px;background:#fbfcfe}
   .metric span{display:block;font-size:10.5px;color:#7a869f}
   .metric b{display:block;margin-top:3px;font-size:12.5px;color:#2b3f66;font-weight:500;line-height:1.5}
@@ -1100,6 +1114,7 @@
             <button class="ghost" id="refreshRunsBtn" type="button">刷新</button>
           </div>
           <div class="runs-metrics" id="runMetrics"><div class="hint">选择一条运行记录，查看指标、计划偏差与改进建议。</div></div>
+          <div class="exec-output" id="execOutput" hidden></div>
           <div class="runs-viz" id="runViz"><div class="hint">查看复盘后，这里会渲染阶段瀑布图与「计划 vs 实际」甘特双条。</div></div>
           <pre class="runs-report" id="runReport" hidden></pre>
         </div>
@@ -2014,6 +2029,7 @@ function renderPlan() {
           </div>
         </details>
         <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
+        <button id="execBtn" class="ghost" type="button">⚙ 真实执行</button>
         <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
       </div>
       </div>
@@ -2142,6 +2158,8 @@ function renderPlan() {
   });
   const sim = $("#simBtn");
   if (sim) sim.onclick = simulateRun;
+  const exec = $("#execBtn");
+  if (exec) exec.onclick = executeRun;
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
   const exWbs = $("#exportWbsBtn");
@@ -3117,6 +3135,84 @@ async function simulateRun() {
   // 事件放完再刷新图：完成变绿、失败变红、下游转阻塞
   setTimeout(() => { if (state.plan) renderPlan(); }, evs.length * 45 + 200);
   if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; setTimeout(loadRuns, 800); }
+}
+
+/* ---------------- 真实执行 ---------------- */
+async function executeRun() {
+  if (!state.plan || !state.tasks || state.busy) return;
+  setBusy(true);
+  logEvent("info", "exec", "启动", "真实执行已开始：按编排计划逐任务生成代码文件（LLM 模式约每任务 20-40 秒，请耐心等待；离线模板模式秒出）");
+  try {
+    const payload = {
+      spec: state.spec,
+      spec_text: ($("#specText") ? $("#specText").value : "") || "",
+      tasks: state.tasks, plan: state.plan,
+      done_task_ids: state.doneIds || [],
+      max_tasks: 12,
+    };
+    if (state.project && state.project.id) payload.project_id = state.project.id;
+    if (state.runId) payload.run_id = state.runId;
+    const data = await api("/api/execute", payload);
+    if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
+    state.execResult = data;
+    const evs = data.events || [];
+    evs.forEach((e, i) => setTimeout(() => {
+      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : e.event_type === "block" ? "warn" : "info", "exec", e.task_id || "exec", e.message);
+      if (e.event_type === "done" && e.task_id) markChipDone(e.task_id);
+    }, i * 60));
+    setTimeout(() => { if (state.plan) renderPlan(); }, evs.length * 60 + 200);
+    const fails = data.failed_task_ids || [];
+    const defers = data.deferred_task_ids || [];
+    const doneCnt = (data.task_results || []).filter(r => r.status === "done" && !r.skipped).length;
+    if (fails.length) {
+      state.failIds = [...new Set([...(state.failIds || []), ...fails])];
+      logEvent("error", "exec", "部分失败", `${fails.length} 个任务生成失败（已自动重试），下游已阻塞：${fails.join("、")}；修复后可重新执行，未完成任务会续跑`);
+    } else {
+      logEvent("done", "exec", "完成", `真实执行完成：本次生成 ${doneCnt} 个任务，共产出 ${(data.files || []).length} 个文件（形态：${data.kind}，模式：${data.mode === "llm" ? "LLM 生成" : "离线模板"}）${defers.length ? `；${defers.length} 个任务超出单次上限已延后` : ""}`);
+    }
+    renderExecOutput(data);
+    setTimeout(loadRuns, 800);
+  } catch (e) {
+    logEvent("error", "exec", "失败", "真实执行请求失败：" + (e.message || e));
+  } finally { setBusy(false); }
+}
+
+function renderExecOutput(data) {
+  const box = $("#execOutput");
+  if (!box) return;
+  box.hidden = false;
+  const pid = data.project_id || "";
+  const fails = data.failed_task_ids || [];
+  const fileRows = (data.files || []).map(f => {
+    const isEntry = f === "index.html" || f === "main.py";
+    return `<div class="exec-file${isEntry ? " entry" : ""}">
+      <span class="exec-file-name" title="${esc(f)}">${esc(f)}</span>
+      <button data-view="${esc(f)}" type="button">查看</button>
+      ${isEntry && pid ? `<button data-open="${esc(f)}" type="button" class="accent">▶ ${f === "index.html" ? "打开应用" : "查看入口"}</button>` : ""}
+    </div>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="exec-head"><b>真实执行产物</b>
+      <span class="tt">${esc(data.kind || "")} 形态</span>
+      <span class="tt">${data.mode === "llm" ? "LLM 生成" : "离线模板"}</span>
+<span class="tt">${(data.files || []).length} 个文件</span>
+      ${(data.deferred_task_ids || []).length ? `<span class="tt">${data.deferred_task_ids.length} 个任务延后</span>` : ""}
+      ${fails.length ? `<span class="tt bad">${fails.length} 个任务失败</span>` : `<span class="tt ok">全部任务成功</span>`}
+    </div>
+    <div class="exec-files">${fileRows}</div>`;
+  box.querySelectorAll("[data-view]").forEach(b => b.onclick = () => viewBuildFile(pid, b.dataset.view));
+  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () =>
+    window.open("/api/build-file?id=" + encodeURIComponent(pid) + "&name=" + encodeURIComponent(b.dataset.open), "_blank"));
+}
+
+async function viewBuildFile(pid, name) {
+  try {
+    const r = await fetch("/api/build-file?id=" + encodeURIComponent(pid) + "&name=" + encodeURIComponent(name));
+    const text = await r.text();
+    $("#previewName").textContent = name;
+    $("#previewContent").textContent = text;
+    $("#filePreview").classList.add("on");
+  } catch (e) { logEvent("error", "exec", "读取失败", String(e)); }
 }
 
 async function injectFailAndReplan(presetVictim) {

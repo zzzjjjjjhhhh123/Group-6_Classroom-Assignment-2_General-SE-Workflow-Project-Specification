@@ -38,6 +38,7 @@ from config import (
     load_llm_config,
 )
 from pipeline import Pipeline, simulate
+from executor import execute as execute_plan
 from idea_to_spec import (
     apply_choice_selections,
     converge_discussion_llm,
@@ -62,6 +63,8 @@ _LLM_CFG = load_llm_config()
 # 演示开关：只让"任务分解"走规则，而"想法→规格"仍然可用模型。
 # 规则分解 <0.05s 且条数可复现（39/43/64），适合现场演示；模型分解约 20s。
 _RULE_DECOMPOSE = (os.environ.get("SE_WORKFLOW_RULE_DECOMPOSE") or "").strip().lower() in ("1", "true", "yes")
+# 真实执行开关：置 1 时执行引擎走离线模板模式（秒出、确定性），不调模型。
+_RULE_EXECUTE = (os.environ.get("SE_WORKFLOW_RULE_EXECUTE") or "").strip().lower() in ("1", "true", "yes")
 _PIPELINE = Pipeline(
     LLMConfig(api_key=_LLM_CFG.api_key, base_url=_LLM_CFG.base_url, model=_LLM_CFG.model, enabled=False)
     if _RULE_DECOMPOSE
@@ -465,6 +468,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "文件不存在"}, 404)
                 with open(fp, "r", encoding="utf-8") as f:
                     return self._json({"ok": True, "name": name, "content": f.read()})
+            if path == "/api/build-file":
+                """托管真实执行产出的构建文件：raw 读取（预览/查看两用）。"""
+                raw_pid = (query.get("id") or [""])[0].strip()
+                if not raw_pid:
+                    return self._json({"ok": False, "error": "缺少项目编号"}, 400)
+                pid = _project_id(raw_pid)
+                rel = (query.get("name") or [""])[0].strip()
+                base = os.path.realpath(os.path.join(_project_dir(pid), "build"))
+                fp = os.path.realpath(os.path.join(base, rel))
+                if fp != base and not fp.startswith(base + os.sep):
+                    return self._json({"ok": False, "error": "非法路径"}, 400)
+                if not os.path.isfile(fp):
+                    return self._json({"ok": False, "error": "文件不存在"}, 404)
+                mime = {
+                    ".html": "text/html; charset=utf-8",
+                    ".js": "text/javascript; charset=utf-8",
+                    ".css": "text/css; charset=utf-8",
+                    ".json": "application/json; charset=utf-8",
+                    ".py": "text/plain; charset=utf-8",
+                }.get(os.path.splitext(fp)[1].lower(), "text/plain; charset=utf-8")
+                with open(fp, "rb") as f:
+                    return self._send(200, f.read(), mime)
             if path == "/api/example":
                 name = (query.get("file") or [""])[0]
                 fp = os.path.join(EXAMPLES, os.path.basename(name))
@@ -672,6 +697,51 @@ class Handler(BaseHTTPRequestHandler):
                     result["run_id"] = run_id
                 return self._json(result)
 
+            if path == "/api/execute":
+                """真实执行：按计划逐任务生成代码文件并落盘，产出可运行项目。"""
+                tasks = body.get("tasks") or []
+                plan = body.get("plan") or {}
+                if not tasks or not plan:
+                    return self._json({"ok": False, "error": "缺少任务或计划，请先生成编排计划"}, 400)
+                spec_text = _spec_text_of(body)
+                rec, run_id = _attach_run(body.get("run_id"))
+                client = None
+                if _LLM_CFG.available and not _RULE_EXECUTE:
+                    try:
+                        from llm import DeepSeekClient
+                        client = DeepSeekClient(_LLM_CFG)
+                    except LLMError:
+                        client = None
+                pid = ""
+                raw_pid = str(body.get("project_id") or "").strip()
+                if raw_pid:
+                    try:
+                        pid = _project_id(raw_pid)
+                    except ValueError:
+                        return self._json({"ok": False, "error": "项目编号无效"}, 400)
+                if pid:
+                    out_dir = os.path.join(_project_dir(pid), "build")
+                else:
+                    out_dir = os.path.join(PROJECTS, "_exec", uuid.uuid4().hex[:10])
+                trace = _new_trace("execute")
+                started = time.time()
+                stage = open_span(rec, "execute", "real-executor").begin()
+                result = execute_plan(
+                    tasks, plan, spec_text, out_dir,
+                    client=client, recorder=rec,
+                    done_ids=body.get("done_task_ids") or [],
+                    max_tasks=_int_or_zero(body.get("max_tasks")),
+                )
+                stage.end(tasks=len(tasks), failed=len(result["failed_task_ids"]))
+                _finish_trace(trace, started)
+                trace["llm_calls"] = [{"name": f"真实执行·{result['mode']}", "model": _LLM_CFG.model if client else "离线模板", "duration_ms": trace["duration_ms"], "ok": result["ok"]}]
+                result["trace"] = trace
+                result["project_id"] = pid
+                if rec is not None:
+                    _finish_run(rec, "ok" if result["ok"] else "failed")
+                    result["run_id"] = run_id
+                return self._json(result)
+
             if path == "/api/replan":
                 ocfg = _orchestrate_cfg(body.get("orchestrate") or {})
                 rec, run_id = _attach_run(body.get("run_id"))
@@ -762,6 +832,28 @@ def _project_id(value) -> str:
 
 def _project_dir(pid: str) -> str:
     return os.path.join(PROJECTS, _project_id(pid))
+
+
+def _int_or_zero(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _spec_text_of(body: dict) -> str:
+    """执行引擎用的规格摘要：优先取前端传来的原文；否则由规格 dict 拼最小摘要。"""
+    text = str(body.get("spec_text") or "").strip()
+    if text:
+        return text
+    spec = body.get("spec") or {}
+    parts = []
+    if spec.get("product"):
+        parts.append(f"# {spec['product']}")
+    for r in spec.get("requirements") or []:
+        if isinstance(r, dict):
+            parts.append(f"- [{r.get('req_id') or ''}] {r.get('text') or ''}")
+    return "\n".join(parts)
 
 
 def _write_json(path: str, data: dict) -> None:
