@@ -9,10 +9,12 @@ sys.path.insert(0, str(ROOT))
 from config import LLMConfig
 from idea_to_spec import (
     DISCUSSION_ROLES,
+    _critiques,
     _discussion,
     _evaluations,
     _proposals,
     _risk,
+    _view,
     apply_choice_selections,
     discussion_template,
     draft_from_idea,
@@ -110,6 +112,42 @@ class TestIdeaToSpec(unittest.TestCase):
         self.assertEqual(legacy["severity"], "", "缺级别时不能自己编一个")
         bad_level = _risk({"content": "x", "severity": "极高"})
         self.assertEqual(bad_level["severity"], "", "非法级别必须丢弃")
+
+    def test_multiagent_offline_structure(self):
+        """离线兑底也必须同构：互评记录指向别人、debate_meta 标明是模板推导。"""
+        data = discussion_template("帮老旧小区做电梯加装协调：住户投票")
+        crits = data["critiques"]
+        self.assertGreaterEqual(len(crits), 2, "互评不能为空")
+        for c in crits:
+            self.assertIn(c["role"], DISCUSSION_ROLES)
+            self.assertIn(c["target_role"], DISCUSSION_ROLES)
+            self.assertNotEqual(c["role"], c["target_role"], "不能自己评自己")
+            self.assertIn(c["stance"], ("支持", "反驳", "补充"))
+            self.assertTrue(c["content"])
+        meta = data["debate_meta"]
+        self.assertEqual(meta["mode"], "rule-template")
+        self.assertEqual(meta["independent_calls"], 0, "离线模式不能虚报模型调用量")
+
+    def test_view_and_critique_validation(self):
+        """独立发言与互评的结构校验：空观点丢弃、自己评自己丢弃、非法立场丢弃。"""
+        v = _view({"points": [
+            {"content": "主流程应三步内完成", "basis": "原文提到高频使用"},
+            {"content": ""},                                             # 空观点丢弃
+            "不是字典",                                                    # 非法项丢弃
+        ], "direction": "先做最小闭环"})
+        self.assertEqual(len(v["points"]), 1)
+        self.assertEqual(v["direction"], "先做最小闭环")
+        self.assertEqual(_view("bad")["points"], [])
+        crits = _critiques({"critiques": [
+            {"target_role": "商业分析", "stance": "反驳", "content": "价值假设未验证，先收窄范围"},
+            {"target_role": "用户体验", "stance": "反驳", "content": "自己评自己应丢弃"},   # target==self
+            {"target_role": "不存在的角色", "stance": "支持", "content": "x"},           # 非法角色
+            {"target_role": "架构与方案", "stance": "围观", "content": "x"},            # 非法立场
+            {"target_role": "架构与方案", "stance": "支持", "content": ""},             # 空评语
+        ]}, self_role="用户体验")
+        self.assertEqual(len(crits), 1)
+        self.assertEqual(crits[0]["role"], "用户体验")
+        self.assertEqual(crits[0]["target_role"], "商业分析")
 
     def test_template_risks_are_structured(self):
         """离线兜底也要符合作业一的四要素要求，不能退回一句话风险。"""

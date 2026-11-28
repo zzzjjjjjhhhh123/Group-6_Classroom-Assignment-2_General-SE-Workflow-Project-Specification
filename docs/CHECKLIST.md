@@ -1,7 +1,7 @@
 # 增量交付清单
 
 > 每一行都是“可演示、可验证”的最小闭环；验收方式全部离线可复现。
-> 测试入口：`python -m unittest discover -s tests -v`（当前 79 条全绿）。
+> 测试入口：`python -m unittest discover -s tests -v`（当前 81 条全绿）。
 
 | 序 | 交付物 | 内容 | 验收方式 | 状态 |
 | --- | --- | --- | --- | --- |
@@ -22,6 +22,7 @@
 | 15 | 想法 → 规格 | 五步讨论流 + 人工确认 + 决策导出 | `tests/test_idea_to_spec.py` | ✅ |
 | 16 | 计划版本快照 | 首版冻结 v1（配置指纹）；人工/动态重排自动 v+1 并携带 supersedes，旧版本不可变；事件记 `plan.version`；前端版本徽标 | `tests/test_versioning.py`（5 条） | ✅ |
 | 17 | 换需求泛化验证 | 三领域规格互不混入；改一条需求仅受影响任务变化，其余逐字稳定 | `tests/test_generalization.py`（6 条） | ✅ |
+| 18 | 多体讨论三阶段 | R1a 四角色独立调用发言（互不可见）→ R1b 逐角色互评（禁自评/非法立场丢弃）→ R2 主持人带完整辩论稿出规格；离线模板同构（互评由评价结论推导，independent_calls=0 不虚报） | `tests/test_idea_to_spec.py`（10 条） | ✅ |
 
 ## 后续候选
 

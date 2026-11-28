@@ -95,7 +95,7 @@ def classify_idea(idea: str) -> Dict[str, Any]:
     }
 
 
-DRAFT_SYSTEM = """你是资深产品经理。把用户一句话想法扩展成一份可执行的产品设计规格，只输出 JSON。
+DRAFT_SYSTEM = """你是多智能体讨论的主持人（Moderator）。第一轮讨论已经真实发生：输入里的 debate 是四位角色各自独立发言（views）与互评（critiques）的完整实录。你负责基于这场辩论产出可执行的规格，只输出 JSON。
 
 字段：
 product：产品名，20 字内，不要带书名号。
@@ -106,9 +106,8 @@ acceptance：数组，整体验收条件，3–5 条。
 questions：数组，只列真正需要用户拍板的点，0–3 条；不要问能自己判断的事。
 users：数组，2–4 类主要使用者。
 platforms：数组，1–3 个建议平台。
-discussion：数组，固定 4 个角色，顺序为「商业分析」「用户体验」「技术挑刺」「架构与方案」，每项 {"role": 角色名, "points": [{"content": 观点, "basis": 依据, "risk": {"content": 风险或待确认项, "severity": "高|中|低", "trigger": 触发条件, "need_human": true|false}}]}，每角色 2–3 条观点。
 proposals：数组，2–3 个可比较的建设方案，每项 {"name": 方案名, "goal": 一句话目标, "capabilities": [核心能力 3–5 条], "boundary": [边界，不做的事 2–4 条], "risks": [主要风险 2–4 条], "conditions": 适用条件一句话}。
-evaluations：数组，3–6 条评价记录，每项 {"role": 评价角色（四角色之一）, "proposal": 被评方案名, "verdict": "支持|质疑", "comment": 评价内容, "risk": {"content": 风险或分歧点, "severity": "高|中|低", "trigger": 触发条件, "need_human": true|false}}；至少有一条「质疑」，并在 comment 里点明与哪个方案存在分歧。
+evaluations：数组，3–6 条评价记录，每项 {"role": 评价角色（四角色之一）, "proposal": 被评方案名, "verdict": "支持|质疑", "comment": 评价内容, "risk": {"content": 风险或分歧点, "severity": "高|中|低", "trigger": 触发条件, "need_human": true|false}}；至少有一条「质疑」，comment 必须引用互评或观点里的具体内容，点明与哪个方案存在分歧。
 open_questions：数组，讨论后仍未决、需要用户拍板的问题，2–4 条。
 
 硬性要求：
@@ -117,9 +116,38 @@ open_questions：数组，讨论后仍未决、需要用户拍板的问题，2�
 3. 模块名必须来自这段想法里的业务对象（例如"宠物档案""疫苗记录""寄养预约"），不能是"用户模块""核心模块""业务模块"。
 4. 想法里没提到的功能不要凭空加；确实需要但没提的，写进 questions 让用户确认。
 5. 优先级只用 P0/P1/P2：P0 是本产品不做就不能用的，P1 是首版应有，P2 是可延后。
-6. discussion 各角色的观点必须引用想法里的具体内容（basis 字段写依据，引用想法原文片段或由它推导的事实）；proposals 之间要有真实差异（范围、能力或实现方式不同，不能只是换个名字）；evaluations 必须针对 proposals 里的方案名评价。
+6. proposals 之间要有真实差异（范围、能力或实现方式不同，不能只是换个名字）；方案取舍必须尊重 debate 里的互评结论——被反驳的思路不要原样进方案；evaluations 必须针对 proposals 里的方案名评价。
 7. 默认生成的规格草稿对应 proposals 的第一个方案；如果用户消息里指定了已选方案，则规格必须对齐该方案的能力与边界。
 8. 风险必须写全：content（风险内容）、severity（高/中/低）、trigger（什么情况下会发生）、need_human（是否需要人裁决）。没有风险的点，risk.content 留空字符串。"""
+
+ROLE_VIEW_SYSTEM = """你是多智能体讨论中的一位独立参会者。此刻讨论室里只有你和你的角色，你看不到、也不该猜测其他角色会说什么。基于你的专业立场对这个想法独立发言，只输出 JSON。
+
+字段：
+points：数组，2–3 条观点，每项 {"content": 观点, "basis": 依据（引用想法原文片段或由它推导的事实）, "risk": {"content": 风险或待确认项, "severity": "高|中|低", "trigger": 触发条件, "need_human": true|false}}。
+direction：一句话主张：你认为第一版应该怎么建（范围怎么取舍）。
+
+硬性要求：
+1. 观点必须针对这个想法的具体业务对象，严禁「关注用户体验」「注意技术风险」这类放之四海皆准的空话。
+2. 想法里没提的事实不要编造；不确定的写进 risk（need_human=true 表示要用户拍板）。
+3. 没有风险的点 risk.content 留空字符串。"""
+
+# 各角色的独立发言立场（附在系统提示后，只约束视角不提供事实）
+ROLE_STANCES = {
+    "商业分析": "你的角色是商业分析：只关心目标用户是谁、价值假设是否成立、投入产出与验证节奏。",
+    "用户体验": "你的角色是用户体验：只关心主流程步数、首次使用门槛、界面反馈与流失风险。",
+    "技术挑刺": "你的角色是技术挑刺：只找数据一致性、并发、异常分支、安全合规这些具体的坑。",
+    "架构与方案": "你的角色是架构与方案：只关心模块划分、依赖边界、扩展性与实现成本。",
+}
+
+CRITIQUE_SYSTEM = """你是多智能体讨论的互评环节参会者。其他角色刚刚独立给出了观点（你自己的观点不在其中），你要逐条审查他们的观点并表态。只输出 JSON。
+
+字段：
+critiques：数组，1–3 条，每项 {"target_role": 被评角色, "stance": "支持|反驳|补充", "content": 评语, "risk": {"content": 风险或待确认项, "severity": "高|中|低", "trigger": 触发条件, "need_human": true|false}}。
+
+硬性要求：
+1. target_role 只能是下面给你看的角色，不能是自己。
+2. content 必须复述对方观点的关键词再表态，不许「同意楼上」式空泛；反驳必须给理由和替代建议。
+3. 支持也要说出支持的具体依据，不是客套。没有风险的点 risk.content 留空字符串。"""
 
 RISK_LEVELS = ("高", "中", "低")
 STANCES = ("支持", "反驳", "补充")
@@ -134,11 +162,18 @@ MODULE_NOISE_RE = re.compile(r"^\s*(?:\d{1,2}\s*[.、)）]|[（(]\s*\d{1,2}\s*[)
 
 
 def draft_from_idea_llm(idea: str, details: str = "", llm_cfg: Optional[LLMConfig] = None, proposal: str = "") -> Dict[str, Any]:
-    """模型路径：任意领域想法 → 多体讨论 + 建设方案 + 多方评价 + 规格草稿。
+    """模型路径：任意领域想法 → 真多体讨论（三阶段）→ 建设方案 + 多方评价 + 规格草稿。
 
+    讨论不是一次调用让模型同时扮演四角色，而是：
+      R1a 独立发言：每个角色一次独立调用，互相不可见（4 次）；
+      R1b 互评：每角色看到别人的观点后独立表态 支持/反驳/补充（4 次）；
+      R2 收敛：主持人看着完整辩论稿生成规格/方案/评价（1 次）；
+      之后 build_draft 还有第三轮 rebuttals+consensus（由 app.py 编排）。
     proposal 非空时表示用户已从方案中选定了一个，规格对齐该方案重新生成。
-    失败一律抛 LLMError（由调用方决定是否降级到快速模板），不返回半成品。
+    任一角色调用最终失败即抛 LLMError（由调用方降级到快速模板），不返回半成品。
     """
+    import time as _time
+
     idea = str(idea or "").strip()
     details = str(details or "").strip()
     proposal = str(proposal or "").strip()[:120]
@@ -150,11 +185,53 @@ def draft_from_idea_llm(idea: str, details: str = "", llm_cfg: Optional[LLMConfi
         raise LLMError("未配置 DEEPSEEK_API_KEY，无法用模型生成规格")
 
     client = DeepSeekClient(llm_cfg)
-    user_payload: Dict[str, Any] = {"idea": idea, "details": details}
+    idea_payload = json.dumps({"idea": idea, "details": details}, ensure_ascii=False)
+    call_log: List[Dict[str, Any]] = []
+
+    # —— R1a 独立发言：四角色各自独立调用，互相不可见 ——
+    views: Dict[str, Dict[str, Any]] = {}
+    for role in DISCUSSION_ROLES:
+        t0 = _time.time()
+        data = client.chat_json(
+            ROLE_VIEW_SYSTEM + "\n\n" + ROLE_STANCES[role],
+            idea_payload,
+        )
+        call_log.append({"stage": "propose", "role": role, "ms": int((_time.time() - t0) * 1000)})
+        v = _view(data)
+        if not v["points"]:
+            raise LLMError(f"{role}角色没有给出有效观点")
+        views[role] = v
+
+    # —— R1b 互评：每角色看到别人的观点后独立表态 ——
+    critiques: List[Dict[str, Any]] = []
+    for role in DISCUSSION_ROLES:
+        peers = {r: {"points": views[r]["points"], "direction": views[r]["direction"]}
+                 for r in DISCUSSION_ROLES if r != role}
+        t0 = _time.time()
+        data = client.chat_json(
+            CRITIQUE_SYSTEM + f"\n\n你的角色是「{role}」。",
+            json.dumps({"idea": idea, "peers": peers}, ensure_ascii=False),
+        )
+        call_log.append({"stage": "critique", "role": role, "ms": int((_time.time() - t0) * 1000)})
+        critiques.extend(_critiques(data, role))
+    if len(critiques) < 2:
+        raise LLMError("互评有效记录过少，讨论没有真实交锋")
+
+    # —— R2 主持人：带完整辩论稿生成规格 ——
+    discussion = [
+        {"role": role, "points": views[role]["points"], "direction": views[role]["direction"]}
+        for role in DISCUSSION_ROLES
+    ]
+    user_payload: Dict[str, Any] = {
+        "idea": idea,
+        "details": details,
+        "debate": {"views": discussion, "critiques": critiques},
+    }
     if proposal:
         user_payload["selected_proposal"] = proposal
-    user = json.dumps(user_payload, ensure_ascii=False)
-    data = client.chat_json(DRAFT_SYSTEM, user)
+    t0 = _time.time()
+    data = client.chat_json(DRAFT_SYSTEM, json.dumps(user_payload, ensure_ascii=False))
+    call_log.append({"stage": "moderate", "role": "Moderator", "ms": int((_time.time() - t0) * 1000)})
     if isinstance(data, dict) and isinstance(data.get("spec"), dict):
         data = data["spec"]
     if not isinstance(data, dict):
@@ -186,7 +263,7 @@ def draft_from_idea_llm(idea: str, details: str = "", llm_cfg: Optional[LLMConfi
     if not questions:
         questions = ["请检查模块划分是否覆盖了你想做的事情；没有的请补，多余的请删。"]
 
-    discussion = _discussion(data.get("discussion"))
+    # 讨论记录来自真实的多角色独立调用，而不是主持人一次扮演；direction 一并带给前端
     proposals = _proposals(data.get("proposals"))
     evaluations = _evaluations(data.get("evaluations"), {p["name"] for p in proposals})
     open_questions = _strings(data.get("open_questions"), 4, 200)
@@ -194,7 +271,7 @@ def draft_from_idea_llm(idea: str, details: str = "", llm_cfg: Optional[LLMConfi
     markdown = _to_markdown(product, goal, modules, non_functional, constraints, acceptance)
     return {
         "ok": True,
-        "mode": "模型生成",
+        "mode": "模型生成（多体讨论）",
         "source": "llm",
         "warning": "",
         "draft_markdown": markdown,
@@ -203,11 +280,17 @@ def draft_from_idea_llm(idea: str, details: str = "", llm_cfg: Optional[LLMConfi
         "has_requirements": True,
         "stats": {"modules": len(modules), "requirements": total},
         "discussion": discussion,
+        "critiques": critiques,
+        "debate_meta": {
+            "flow": "R1a 独立发言×4 → R1b 互评×4 → R2 主持人收敛",
+            "independent_calls": len(call_log),
+            "calls": call_log,
+        },
         "proposals": proposals,
         "evaluations": evaluations,
         "open_questions": open_questions,
         "selected_proposal": proposal or (proposals[0]["name"] if proposals else ""),
-        "notice": f"已按你的描述完成多角色讨论并生成 {len(proposals)} 个可比较方案。请选择方案、确认规格后再进入任务分解——模型没读到的功能不会自己补。",
+        "notice": f"已完成三阶段多体讨论（4 角色独立发言 + {len(critiques)} 条互评，共 {len(call_log)} 次独立调用），生成 {len(proposals)} 个可比较方案。请选择方案、确认规格后再进入任务分解。",
     }
 
 
@@ -241,6 +324,55 @@ def _discussion(value: Any) -> List[Dict[str, Any]]:
     # 保证角色顺序与作业说明一致
     order = {r: i for i, r in enumerate(DISCUSSION_ROLES)}
     out.sort(key=lambda x: order.get(x["role"], 99))
+    return out
+
+
+def _view(value: Any) -> Dict[str, Any]:
+    """校验单个角色的独立发言：观点/依据齐全，风险过四要素归一。"""
+    if not isinstance(value, dict):
+        return {"points": [], "direction": ""}
+    points: List[Dict[str, Any]] = []
+    raw = value.get("points")
+    if isinstance(raw, list):
+        for p in raw[:4]:
+            if not isinstance(p, dict):
+                continue
+            content = _string(p.get("content"), 300)
+            if not content:
+                continue
+            points.append({
+                "content": content,
+                "basis": _string(p.get("basis"), 300),
+                "risk": _risk(p.get("risk")),
+            })
+    return {"points": points, "direction": _string(value.get("direction"), 200)}
+
+
+def _critiques(value: Any, self_role: str) -> List[Dict[str, Any]]:
+    """校验互评记录：目标必须是别人、立场三选一、评语非空。"""
+    if not isinstance(value, dict):
+        return []
+    out: List[Dict[str, Any]] = []
+    raw = value.get("critiques")
+    if not isinstance(raw, list):
+        return out
+    for item in raw[:4]:
+        if not isinstance(item, dict):
+            continue
+        target = _string(item.get("target_role"), 20)
+        stance = _string(item.get("stance"), 10)
+        content = _string(item.get("content"), 400)
+        if target not in DISCUSSION_ROLES or target == self_role:
+            continue
+        if stance not in STANCES or not content:
+            continue
+        out.append({
+            "role": self_role,
+            "target_role": target,
+            "stance": stance,
+            "content": content,
+            "risk": _risk(item.get("risk")),
+        })
     return out
 
 
@@ -367,8 +499,32 @@ def discussion_template(idea: str) -> Dict[str, Any]:
         {"role": "架构与方案", "proposal": "方案 B · 首版完整", "verdict": "支持", "comment": "模块一次划分到位，后期不需要结构性返工。",
          "risk": {"content": "", "severity": "", "trigger": "", "need_human": False}},
     ]
+    # 离线互评：按评价结论推导（质疑→反驳、支持→支持），指向下一位角色的首条观点
+    roles_order = [r["role"] for r in discussion]
+    verdict_by_role = {ev["role"]: ev for ev in evaluations}
+    critiques = []
+    for i, role in enumerate(roles_order):
+        target = roles_order[(i + 1) % len(roles_order)]
+        tpts = (points_by_role := {r["role"]: r["points"] for r in discussion}).get(target) or []
+        ev = verdict_by_role.get(role)
+        stance = "反驳" if ev and ev.get("verdict") == "质疑" else "支持"
+        critiques.append({
+            "role": role,
+            "target_role": target,
+            "stance": stance,
+            "content": f"回应{target}的「{tpts[0]['content'][:22]}…」：{stance}。"
+                       + (f"理由：{ev.get('comment', '')}" if ev and ev.get("comment") else "按模板推导（离线模式，非模型互评）"),
+            "risk": (ev or {}).get("risk") or {"content": "", "severity": "", "trigger": "", "need_human": False},
+        })
     return {
         "discussion": discussion,
+        "critiques": critiques,
+        "debate_meta": {
+            "flow": "R1a 独立发言 → R1b 互评 → R2 收敛（离线模板推导，非模型调用）",
+            "independent_calls": 0,
+            "calls": [],
+            "mode": "rule-template",
+        },
         "proposals": proposals,
         "evaluations": evaluations,
         "open_questions": [f"首版选方案 A 还是方案 B？（模板建议，请用户拍板）", "数据安全与隐私边界需要补充确认。"],

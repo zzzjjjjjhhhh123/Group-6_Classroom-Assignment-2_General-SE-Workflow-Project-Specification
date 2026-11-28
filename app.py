@@ -260,7 +260,8 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         try:
             draft = draft_from_idea_llm(idea, details, quick, proposal=proposal)
             draft["elapsed"] = round(time.time() - t0, 1)
-            _record_llm_call(trace, "讨论与规格生成", cfg.model, t0, True)
+            calls = (draft.get("debate_meta") or {}).get("independent_calls") or 1
+            _record_llm_call(trace, f"多体讨论+规格（{calls} 次独立调用）", cfg.model, t0, True)
         except ValueError:
             idea_stage.end(status="error", error="想法内容无效")
             _finish_run(rec, "failed")
@@ -285,7 +286,7 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         "artifact.produced",
         stage="idea",
         actor="pm-agent",
-        data={"kind": "discussion", "count": len(draft.get("proposals") or []), "quality": {"points": len(draft.get("discussion") or []), "proposals": len(draft.get("proposals") or [])}},
+        data={"kind": "discussion", "count": len(draft.get("proposals") or []), "quality": {"points": len(draft.get("discussion") or []), "proposals": len(draft.get("proposals") or []), "critiques": len(draft.get("critiques") or []), "independent_calls": (draft.get("debate_meta") or {}).get("independent_calls", 0)}},
     )
     emitted = _emit_trace_calls(rec, trace, 0, "idea")
 

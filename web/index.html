@@ -1411,7 +1411,7 @@ async function makeIdeaDraft(proposal) {
     const keptDecisions = ideaDiscussionData && Array.isArray(ideaDiscussionData.decisions)
       ? ideaDiscussionData.decisions.filter(x => x && newNames.has(x.proposal))
       : [];
-    ideaDiscussionData = {discussion: data.discussion, proposals: data.proposals, evaluations: data.evaluations, open_questions: data.open_questions, rebuttals: data.rebuttals || [], consensus: data.consensus || null, converge_mode: data.converge_mode || "", decisions: keptDecisions} || null;
+    ideaDiscussionData = {discussion: data.discussion, proposals: data.proposals, evaluations: data.evaluations, open_questions: data.open_questions, critiques: data.critiques || [], debate_meta: data.debate_meta || null, rebuttals: data.rebuttals || [], consensus: data.consensus || null, converge_mode: data.converge_mode || "", decisions: keptDecisions} || null;
     ideaSelectedProposal = data.selected_proposal || proposal || "";
     if (proposal) recordDecision(ideaSelectedProposal, "确认", (decisionOf(ideaDiscussionData, ideaSelectedProposal) || {}).reason || "");
     renderDiscussion(ideaDiscussionData, ideaSelectedProposal);
@@ -1521,6 +1521,10 @@ function renderDiscussion(d, selected) {
     "<span><b>" + esc(ev.role) + "</b> → " + esc(ev.proposal) + "　" + esc(ev.comment) + renderRisk(ev.risk) + "</span></div>"
   ).join("");
   const stanceCls = s => s === "支持" ? "support" : s === "反驳" ? "doubt" : "supp2";
+  const critiques = (d.critiques || []).map(rb =>
+    "<div class=\"eval-row\"><span class=\"eval-verdict " + stanceCls(rb.stance) + "\">" + esc(rb.stance) + "</span>" +
+    "<span><b>" + esc(rb.role) + "</b> → 评 " + esc(rb.target_role) + "　" + esc(rb.content) + renderRisk(rb.risk) + "</span></div>"
+  ).join("");
   const rebuttals = (d.rebuttals || []).map(rb =>
     "<div class=\"eval-row\"><span class=\"eval-verdict " + stanceCls(rb.stance) + "\">" + esc(rb.stance) + "</span>" +
     "<span><b>" + esc(rb.role) + "</b> → 回应 " + esc(rb.target_role) + "　" + esc(rb.content) + renderRisk(rb.risk) + "</span></div>"
@@ -1546,8 +1550,10 @@ function renderDiscussion(d, selected) {
     (x.reason ? "　理由：" + esc(x.reason) : "") + "</span></div>"
   ).join("");
   const openq = (d.open_questions || []).length ? "<ul class=\"openq\">" + d.open_questions.map(q => "<li>" + esc(q) + "</li>").join("") + "</ul>" : "";
+  const flowNote = (d.debate_meta && d.debate_meta.flow) ? " · " + esc(d.debate_meta.flow) : "";
   box.innerHTML =
-    "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多体讨论（观点清单）</span><span class=\"disc-sec-note\">四角色固定，观点带依据、风险等级、触发条件与是否需裁决</span></div>" + roles + "</div>" +
+    "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多体讨论（观点清单）</span><span class=\"disc-sec-note\">四角色固定，观点带依据、风险等级、触发条件与是否需裁决" + flowNote + "</span></div>" + roles + "</div>" +
+    (critiques ? "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">第一轮互评（看了别人的独立发言后表态）</span><span class=\"disc-sec-note\">每条点名对象与立场；反驳需给替代建议</span></div>" + critiques + "</div>" : "") +
     "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">建设方案（点击卡片选定；不合适可暂缓或不采纳）</span><span class=\"disc-sec-note\">只有选定的方案会进入规格</span></div><div class=\"prop-cards\">" + proposals + "</div></div>" +
     "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多方评价（分歧与风险）</span></div>" + evals + "</div>" +
     (rebuttals ? "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">第二轮回应（互相回应，走向收敛）</span><span class=\"disc-sec-note\">每条回应点名对象与立场；反驳需给替代建议</span></div>" + rebuttals + "</div>" : "") +
@@ -1599,6 +1605,13 @@ function buildDiscussionMarkdown() {
       }
     });
   });
+  if ((d.critiques || []).length) {
+    lines.push("", "## 第一轮互评（独立发言后互相表态）");
+    d.critiques.forEach(rb => {
+      lines.push("- [" + rb.stance + "] " + rb.role + " → 评 " + rb.target_role + "：" + rb.content +
+        (rb.risk && typeof rb.risk === "object" && rb.risk.content ? "（风险：" + rb.risk.content + "）" : ""));
+    });
+  }
   lines.push("", "## 建设方案");
   (d.proposals || []).forEach(p => {
     lines.push("", "### " + p.name, "- 目标：" + (p.goal || ""));
