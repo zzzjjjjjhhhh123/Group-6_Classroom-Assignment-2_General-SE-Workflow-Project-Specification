@@ -81,7 +81,8 @@
   .hint{font-size:11.5px; color:var(--muted); line-height:1.6}
 
   /* ---------- content ---------- */
-  .content{display:grid; grid-template-rows:auto 1fr auto; min-width:0; min-height:0}
+  .content{display:flex; flex-direction:column; min-width:0; min-height:0}
+  .content > .workflow-config, .content > .trace-bar, .content > .tabs, .content > .logbar{flex:none}
   .tabs{display:flex; gap:2px; padding:8px 20px 0; background:var(--panel); border-bottom:1px solid var(--line)}
   .tab{
     padding:8px 16px; font-size:13px; cursor:pointer; color:var(--muted);
@@ -89,7 +90,7 @@
   }
   .tab.on{color:var(--accent); border-bottom-color:var(--accent); font-weight:600}
   .tab .n{font-size:11px; color:var(--muted); margin-left:5px}
-  .panes{overflow:auto; padding:18px 20px; min-height:0}
+  .panes{overflow:auto; padding:18px 20px; min-height:0; flex:1 1 0}
   .pane{display:none}
   .pane.on{display:block}
 
@@ -251,7 +252,7 @@
   aside .chip:hover{border-color:#8294eb; color:#fff}
   aside .chip.on{background:#293963; border-color:#687ddc; color:#e8ecff}
   aside .history{font-size:10.5px; color:#b6c0d1; padding:11px 12px; border:1px solid #2d3a51; border-radius:11px; background:rgba(9,17,31,.26)}
-  .content{background:var(--bg); grid-template-rows:auto auto minmax(0,1fr) auto}
+  .content{background:var(--bg)}
   .workflow-config{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:8px 24px;border-bottom:1px solid #e5e9f1;background:#fff}
   .wf-bar{display:flex;align-items:center;gap:12px;min-width:0}
   .wf-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid #e3e8f0;background:#fafbfe;color:#34415b;font-size:11px;padding:4px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;flex:none}
@@ -514,7 +515,7 @@
     header{height:auto;min-height:62px;flex-wrap:wrap;padding:12px 16px}
     .brand span{display:none}.steps{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
     main{grid-template-columns:1fr;min-height:calc(100vh - 62px)}
-    .content{min-height:70vh;grid-template-rows:auto auto minmax(0,1fr) auto}
+    .content{min-height:70vh}
     .workflow-config{align-items:stretch;flex-direction:column;gap:0;padding:10px}
     .wf-bar{flex-wrap:wrap}
     .workflow-config-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
