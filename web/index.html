@@ -828,6 +828,9 @@
   .hero-id{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}
   .hero-eyebrow{font-size:10px;letter-spacing:1.1px;color:#98a1b0;text-transform:uppercase}
   .hero-title{font-size:14px;font-weight:650;font-family:var(--mono);letter-spacing:.2px}
+  .ver-badge{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:20px;font-size:10px;font-weight:600;
+    background:#eef3ff;color:#2b57c9;font-family:var(--sans);vertical-align:1px;cursor:help}
+  .ver-line b{color:#2b57c9}
   .hero-meta{font-size:11.5px;color:var(--muted)}
   .hero-actions{margin-left:auto;display:flex;gap:8px;flex-shrink:0;align-items:center}
   .hero-actions button{height:28px;padding:0 12px;font-size:12px;border-radius:8px}
@@ -1985,7 +1988,7 @@ function renderPlan() {
       <div class="hero-row">
       <div class="hero-id">
         <span class="hero-eyebrow">编排计划</span>
-        <b class="hero-title">${esc(p.plan_id)}</b>
+        <b class="hero-title">${esc(p.plan_id)}<span class="ver-badge" title="${p.supersedes && p.supersedes.plan_id ? `取代 ${esc(p.supersedes.plan_id)} v${p.supersedes.version}，旧版本已冻结不可变` : `计划已冻结为 v${p.version || 1}，修改将生成新版本`} · 配置指纹 ${esc(p.config_fingerprint || "—")}">v${p.version || 1}</span></b>
         <span class="hero-meta">${esc(strategyLabel(p.strategy))} · ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</span>
       </div>
       <div class="hero-actions">
@@ -2665,9 +2668,14 @@ function closeTaskDetail() {
 function renderPlanDiff(diff) {
   const box = $("#planDiffBox");
   if (!box || !diff) return;
+  const p = state.plan || {};
+  const sup = p.supersedes || {};
+  const verLine = (p.version || 1) > 1
+    ? `<li class="ver-line">版本 v${sup.version || "?"} → <b>v${p.version}</b>：v${sup.version || "?"}（${esc(sup.plan_id || "旧计划")}）已冻结不可变，执行数据仍可回溯对比</li>`
+    : "";
   box.innerHTML = `<div class="card">
     <h4>计划版本差异<span class="sub">与上一版对比：人工审核或换策略后变了什么</span></h4>
-    <ul class="plain">${diff.map(d => `<li>${esc(d)}</li>`).join("")}</ul></div>`;
+    <ul class="plain">${verLine}${diff.map(d => `<li>${esc(d)}</li>`).join("")}</ul></div>`;
 }
 
 /* ---------------- 运行记录与复盘 ---------------- */

@@ -216,6 +216,10 @@ class ExecutionPlan:
     generated_at: str = ""
     valid: bool = True
     errors: List[str] = field(default_factory=list)
+    # 不可变版本快照：确认即冻结；重排生成新版本号并指向被取代版本，防止执行中途配置漂移
+    version: int = 1
+    supersedes: Dict[str, Any] = field(default_factory=dict)
+    config_fingerprint: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -231,6 +235,9 @@ class ExecutionPlan:
             "generated_at": self.generated_at,
             "valid": self.valid,
             "errors": list(self.errors),
+            "version": self.version,
+            "supersedes": dict(self.supersedes),
+            "config_fingerprint": self.config_fingerprint,
         }
 
 

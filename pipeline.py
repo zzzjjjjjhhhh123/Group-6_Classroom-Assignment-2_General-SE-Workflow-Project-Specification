@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -49,6 +50,25 @@ class EventLog:
         self.events.append(ev)
         if self.sink:
             self.sink(ev)
+
+
+def _config_fingerprint(dcfg: DecomposeConfig, ocfg: OrchestrateConfig) -> str:
+    """配置指纹：分解+编排配置的确定性哈希。同一版本内配置漂移可被比对发现。"""
+    blob = json.dumps({"decompose": dcfg.to_dict(), "orchestrate": ocfg.to_dict()}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:10]
+
+
+def _next_version(old_plan: Optional[Dict[str, Any]]) -> int:
+    """旧版本号 +1；无旧版本视为首版之后的首次修订。"""
+    try:
+        return int((old_plan or {}).get("version") or 0) + 1
+    except (TypeError, ValueError):
+        return 2
+
+
+def _supersedes_of(old_plan: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    old = old_plan if isinstance(old_plan, dict) else {}
+    return {"plan_id": old.get("plan_id", ""), "version": old.get("version") or 0, "generated_at": old.get("generated_at", "")}
 
 
 class Pipeline:
@@ -191,8 +211,16 @@ class Pipeline:
                 log.push("orchestrate", "warn", "契约校验：" + err)
         self.plan_seq += 1
         plan_stage = open_span(recorder, "orchestrate", "orchestrator", strategy=ocfg.strategy).begin()
-        plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=1, config_fingerprint=_config_fingerprint(dcfg, ocfg))
         plan_stage.end(batches=len(plan.batches), critical_path_days=plan.stats.get("critical_path_days", 0), valid=plan.valid)
+        _emit(
+            recorder,
+            "plan.version",
+            stage="orchestrate",
+            actor="orchestrator",
+            data={"plan_id": plan.plan_id, "version": 1, "supersedes": {}, "config_fingerprint": plan.config_fingerprint},
+        )
+        log.push("orchestrate", "info", f"计划冻结为 v{plan.version}（配置指纹 {plan.config_fingerprint}），后续修改将生成新版本")
         if not plan.valid:
             log.push("orchestrate", "error", "计划未通过校验：" + "；".join(plan.errors))
             _emit(recorder, "anomaly", stage="orchestrate", data={"code": "plan_invalid", "detail": "；".join(plan.errors)[:200]})
@@ -246,10 +274,13 @@ class Pipeline:
         # 人工改过的任务保留人工标记，避免被当成规则产物
         log.push("review", "info", f"人工审核完成，提交 {len(tasks)} 条任务，开始重新编排")
         self.plan_seq += 1
-        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        old_payload = payload.get("plan") if isinstance(payload.get("plan"), dict) else (self.last_plan.to_dict() if self.last_plan else None)
+        rv = _next_version(old_payload)
+        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=rv, supersedes=_supersedes_of(old_payload), config_fingerprint=_config_fingerprint(DecomposeConfig(), ocfg))
         for err in new_plan.errors:
             log.push("orchestrate", "warn", "契约校验：" + err)
         log.push("orchestrate", "info", f"生成 {new_plan.plan_id}（策略：{ocfg.strategy}），{len(new_plan.batches)} 个批次")
+        log.push("plan", "info", f"人工修订生成新版本 v{new_plan.version}，旧版本 v{(new_plan.supersedes.get('version') or 0)} 已冻结、不可变，可对比回滚")
 
         diff: List[str] = []
         if isinstance(self.last_plan, type(new_plan)):
@@ -307,12 +338,26 @@ class Pipeline:
             f"动态重排触发：{len(failed)} 条失败返工、{len(done_ids)} 条已完成（不再排期），其余任务按策略「{ocfg.strategy}」自动重新编排",
         )
         self.plan_seq += 1
-        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        old_raw = payload.get("plan")
+        old_v = _next_version(old_raw if isinstance(old_raw, dict) else None)
+        new_plan = orchestrate(
+            tasks, spec, ocfg, self.plan_seq,
+            version=old_v,
+            supersedes=_supersedes_of(old_raw if isinstance(old_raw, dict) else None),
+            config_fingerprint=_config_fingerprint(DecomposeConfig(), ocfg),
+        )
         for err in new_plan.errors:
             log.push("orchestrate", "warn", "契约校验：" + err)
         log.push("orchestrate", "info", f"动态新计划 {new_plan.plan_id}：{len(new_plan.batches)} 个批次")
+        log.push("plan", "info", f"版本冻结 v{new_plan.version}，取代 {new_plan.supersedes.get('plan_id') or '旧计划'} v{(new_plan.supersedes.get('version') or 0)}；旧版本不可变，可随时对比回滚")
+        _emit(
+            recorder,
+            "plan.version",
+            stage="replan",
+            actor="orchestrator",
+            data={"plan_id": new_plan.plan_id, "version": new_plan.version, "supersedes": new_plan.supersedes, "config_fingerprint": new_plan.config_fingerprint, "cause": "replan"},
+        )
 
-        old_raw = payload.get("plan")
         diff: List[str] = []
         if isinstance(old_raw, dict) and old_raw.get("batches"):
             old = _PlanShim(old_raw)

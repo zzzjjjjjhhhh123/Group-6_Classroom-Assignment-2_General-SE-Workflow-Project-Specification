@@ -1,7 +1,7 @@
 # 增量交付清单
 
-> 每一行都是"可演示、可验证"的最小闭环；验收方式全部离线可复现。
-> 测试入口：`python -m unittest discover -s tests -v`（当前 68 条全绿）。
+> 每一行都是“可演示、可验证”的最小闭环；验收方式全部离线可复现。
+> 测试入口：`python -m unittest discover -s tests -v`（当前 79 条全绿）。
 
 | 序 | 交付物 | 内容 | 验收方式 | 状态 |
 | --- | --- | --- | --- | --- |
@@ -20,9 +20,12 @@
 | 13 | 覆盖分级校验 | `validate_coverage_gate`：Error=需求缺口 / Warning=质量隐患；前端红条呈现 | `tests/test_export_gate.py::CoverageGateTest`（4 条） | ✅ |
 | 14 | 项目工作区 | 多项目、文件管理、项目聊天（仅勾选文件作上下文） | 手工验收 | ✅ |
 | 15 | 想法 → 规格 | 五步讨论流 + 人工确认 + 决策导出 | `tests/test_idea_to_spec.py` | ✅ |
+| 16 | 计划版本快照 | 首版冻结 v1（配置指纹）；人工/动态重排自动 v+1 并携带 supersedes，旧版本不可变；事件记 `plan.version`；前端版本徽标 | `tests/test_versioning.py`（5 条） | ✅ |
+| 17 | 换需求泛化验证 | 三领域规格互不混入；改一条需求仅受影响任务变化，其余逐字稳定 | `tests/test_generalization.py`（6 条） | ✅ |
 
 ## 后续候选
 
-- 运行级不可变版本快照（v1/v2 显式绑定 Run，重排即新版本）；
 - 条件分支 + 跳过传播（Decision 节点 / Join 屏障）；
 - 执行成本遥测（每任务时长 / Token 汇总面板）。
+
+> 已完成：运行级不可变版本快照（见序 16）与换需求泛化验证（见序 17）。
