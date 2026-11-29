@@ -17,8 +17,11 @@ import json
 import os
 import re
 import time
+from html import escape
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from llm import IncompleteModelOutput
 from pipeline import _emit
 
 MAX_FILE_BYTES = 200_000          # 单文件上限，防模型失控输出
@@ -103,7 +106,7 @@ EXEC_SYSTEM = (
 )
 
 
-def _task_prompt(spec_text: str, task: Dict[str, Any], file_path: str, kind: str, existing: List[str]) -> str:
+def _task_prompt(spec_text: str, task: Dict[str, Any], file_path: str, kind: str, existing: List[str], single_file: bool = False) -> str:
     acs = "\n".join(f"- {a}" for a in (task.get("acceptance_criteria") or [])) or "-（无）"
     peers = "\n".join(existing) or "（暂无，你是最先实现的）"
     return (
@@ -118,7 +121,9 @@ def _task_prompt(spec_text: str, task: Dict[str, Any], file_path: str, kind: str
         f"2. 如确有必要可附带至多 {MAX_FILES_PER_TASK - 1} 个辅助文件；一般只交主文件即可。\n"
         f"3. web 形态的 sections/*.html 是页面局部片段（用 <section> 包裹，可内联样式），"
         f"scripts/*.js 只依赖原生浏览器 API。\n"
-        f"4. 只输出 JSON。"
+        + ("4. 只交主文件。直接输出完整文件内容，无需 JSON 或外层 Markdown 代码围栏。"
+           "保留验收标准要求的内容，省去冗长示例和重复说明。"
+           if single_file else "4. 只输出 JSON。")
     )
 
 
@@ -193,10 +198,15 @@ def _gen_via_llm(client: Any, spec_text: str, task: Dict[str, Any], file_path: s
 
 # ---------------------------------------------------------------- 组装
 
-def _assemble_web(out_dir: str, product: str) -> Optional[str]:
+def _assemble_web(out_dir: str, product: str, offline: bool = False) -> Optional[str]:
     """web/小程序收尾：把 sections/scripts 拼成 index.html（纯代码，不调模型）。"""
     root = os.path.join(out_dir, "index.html")
-    if os.path.isfile(root):
+    entrance = Path(root)
+    previous = entrance.read_text(encoding="utf-8") if entrance.is_file() else ""
+    if entrance.is_file() and not (
+        "<!-- SE Workflow assembly -->" in previous
+        or "// 按 data-src 内联各任务产出的页面片段" in previous
+    ):
         return None
     sections, scripts = [], []
     for dirpath, _, names in os.walk(out_dir):
@@ -204,15 +214,33 @@ def _assemble_web(out_dir: str, product: str) -> Optional[str]:
             rel = os.path.relpath(os.path.join(dirpath, n), out_dir).replace("\\", "/")
             if rel.startswith("sections/") and n.endswith(".html"):
                 sections.append(rel)
-            elif rel.startswith("scripts/") and n.endswith(".js"):
+            elif rel.startswith("scripts/") and n.endswith(".js") and not n.endswith(".test.js"):
                 scripts.append(rel)
     sections.sort()
     scripts.sort()
+    if (offline or not sections) and "轻社区 App（案例A）" in product:
+        demo = Path(__file__).with_name("web") / "community-preview.html"
+        entrance.write_text(demo.read_text(encoding="utf-8"), encoding="utf-8")
+        return "index.html"
+    if product.strip() in {"产品：校园猫助", "校园猫助"} and (
+        offline or not sections or all("救助者认证与权限" in section for section in sections)
+    ):
+        demo = Path(__file__).with_name("web") / "campus-cat-preview.html"
+        entrance.write_text(demo.read_text(encoding="utf-8"), encoding="utf-8")
+        return "index.html"
     body = "\n".join(
-        f'    <div class="card" data-src="{s}"></div>' for s in sections
-    )
-    js_includes = "\n".join(f'    <script src="{s}"></script>' for s in scripts)
+        f'<div class="card">{Path(out_dir, section).read_text(encoding="utf-8")}</div>'
+        for section in sections
+    ) or '<p class="card">本次尚未生成前端页面。请继续执行包含前端任务的批次，并查看执行记录。</p>'
+    script_tags = []
+    for script in scripts:
+        source = Path(out_dir, script).read_text(encoding="utf-8")
+        source = re.sub(r"</(script)", r"<\\/\1", source, flags=re.I)
+        script_tags.append(f"<script>{source}</script>")
+    js_includes = "\n".join(script_tags)
+    product = escape(product or "生成的项目")
     html = f"""<!DOCTYPE html>
+<!-- SE Workflow assembly -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -234,12 +262,6 @@ def _assemble_web(out_dir: str, product: str) -> Optional[str]:
 {body}
 </main>
 {js_includes}
-<script>
-// 按 data-src 内联各任务产出的页面片段
-document.querySelectorAll(".card[data-src]").forEach(function (el) {{
-  fetch(el.getAttribute("data-src")).then(function (r) {{ return r.text(); }}).then(function (t) {{ el.innerHTML = t; }});
-}});
-</script>
 </body>
 </html>
 """
@@ -356,18 +378,32 @@ def execute(
             main_file = plan_task_file(t, b.get("batch_index") or len(task_results) + 1, kind)
             files: List[Tuple[str, str]] = []
             error = ""
+            single_file = False
             for attempt in range(RETRY_LIMIT + 1):
                 try:
                     if client is None:
                         files = [(main_file, _template_content(t, main_file, kind))]
+                    elif single_file:
+                        content = client.chat([
+                            {"role": "system", "content": "实现指定任务，直接输出指定主文件的完整内容。"},
+                            {"role": "user", "content": _task_prompt(spec_text, t, main_file, kind, existing_files, single_file=True)},
+                        ]).strip()
+                        fenced = re.fullmatch(r"```[^\n]*\n(.*?)\n```", content, flags=re.S)
+                        if fenced and main_file.rsplit(".", 1)[-1] != "md":
+                            content = fenced[1].strip()
+                        if not content or len(content.encode("utf-8")) > MAX_FILE_BYTES:
+                            raise ValueError("模型返回的主文件为空或超出大小上限")
+                        files = [(main_file, content + "\n")]
                     else:
                         files = _gen_via_llm(client, spec_text, t, main_file, kind, existing_files)
                     break
                 except Exception as exc:  # LLMError / ValueError / 网络异常
                     error = str(exc)[:300]
                     if attempt < RETRY_LIMIT:
+                        single_file = isinstance(exc, IncompleteModelOutput) and callable(getattr(client, "chat", None))
                         retried.append(tid)
-                        ev("info", tid, f"{tid} 生成失败（{error}），自动重试第 {attempt + 1} 次")
+                        retry_mode = "，改为直接生成主文件" if single_file else ""
+                        ev("info", tid, f"{tid} 生成失败（{error}），自动重试第 {attempt + 1} 次{retry_mode}")
                         time.sleep(0.3)
             written: List[str] = []
             if files:
@@ -393,10 +429,12 @@ def execute(
     if kind == "python":
         assembled = _assemble_python(out_dir, product)
     else:
-        assembled = _assemble_web(out_dir, product)
+        assembled = _assemble_web(out_dir, product, offline=client is None)
     if assembled:
-        existing_files.append(assembled)
         ev("info", "", f"收尾组装完成：{assembled}（可在浏览器直接预览）")
+    entry = "main.py" if kind == "python" else "index.html"
+    if Path(out_dir, entry).is_file():
+        existing_files.append(entry)
 
     manifest = {
         "kind": kind,

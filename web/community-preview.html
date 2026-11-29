@@ -1,0 +1,193 @@
+<!doctype html>
+<!-- SE Workflow assembly -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轻社区 · 兴趣小组</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;background:#f5f5ef;color:#202b25;font:15px/1.55 system-ui,sans-serif}
+  header{background:#163b32;color:#fff} .bar,main{width:min(100% - 32px,980px);margin:auto}
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 0;flex-wrap:wrap}
+  .brand{font-size:20px;font-weight:750} nav,.actions{display:flex;gap:8px;flex-wrap:wrap}
+  main{padding:30px 0} .hero{padding:25px;background:#e4eddf;border-radius:16px;margin-bottom:20px}
+  h1,h2,p{margin:0 0 12px} h1{font-size:clamp(26px,5vw,42px)} h2{font-size:20px}
+  article,form,aside{background:#fff;border:1px solid #e5e8df;border-radius:14px;padding:18px;margin:12px 0}
+  article p{white-space:pre-wrap;overflow-wrap:anywhere} small,.muted{color:#59695e}
+  button,input,textarea,select{font:inherit;border:1px solid #cdd8ce;border-radius:8px;padding:7px 11px}
+  button{background:white;color:#163b32;cursor:pointer} button:hover{background:#ecf3e9}
+  .primary{background:#21634d;color:white;border-color:#21634d} .primary:hover{background:#174b3a}
+  label{display:block;margin-bottom:10px} label input,label textarea{display:block;width:100%;margin-top:4px}
+  textarea{min-height:90px} .comment{display:flex;gap:8px;padding:0;border:0} .comment input{flex:1;min-width:0}
+  img{max-width:100%;max-height:240px;border-radius:8px;margin:4px}
+  :focus-visible{outline:2px solid #508b66;outline-offset:2px} [hidden]{display:none!important}
+</style>
+<header><div class="bar"><div class="brand">轻社区</div><nav aria-label="主导航">
+  <button type="button" data-page="feed">信息流</button><button type="button" data-page="review">审核后台</button>
+  <button type="button" data-page="profile">我的资料</button>
+</nav></div></header>
+<main>
+  <section id="feed">
+    <div class="hero"><h1>兴趣小组动态</h1><p>分享图文、参与讨论，发现同好的新动态。</p>
+      <button class="primary" id="compose" type="button">发布帖子</button></div>
+    <form id="post" hidden>
+      <h2>发布图文</h2>
+      <label>标题<input name="title" required maxlength="80"></label>
+      <label>内容<textarea name="body" required maxlength="2000"></textarea></label>
+      <label>兴趣小组 <select name="group"><option>摄影</option><option>阅读</option><option>生活</option></select></label>
+      <label>图片（最多 9 张，每张不超过 5 MB）<input name="images" type="file" accept="image/*" multiple></label>
+      <button class="primary">提交审核</button>
+    </form>
+    <label>筛选小组 <select id="group"><option value="">全部小组</option><option>摄影</option><option>阅读</option><option>生活</option></select></label>
+    <div id="posts"></div>
+  </section>
+  <section id="review" hidden><h1>内容审核</h1>
+    <label>状态 <select id="status"><option value="pending">待审核</option><option value="published">已通过</option><option value="rejected">已驳回</option></select></label>
+    <div id="queue"></div>
+  </section>
+  <section id="profile" hidden><h1>我的资料</h1>
+    <form id="nickname"><label>昵称<input name="name" required maxlength="24"></label><button class="primary">保存</button></form>
+  </section>
+  <p id="notice" role="status"></p>
+  <p class="muted">案例 A · 本地交互演示，操作记录保存在当前浏览器。</p>
+</main>
+<script>
+const key = 'se-workflow-community-v1';
+const seed = [
+  {id:'photo',title:'周末去老街拍照，有人一起吗？',body:'想试试用一支定焦镜头记录街角的光。欢迎带上相机，手机也可以。',group:'摄影',author:'阿岚',status:'published',comments:[{author:'小林',body:'我想来，下午四点的光线应该不错。'}]},
+  {id:'read',title:'本月共读：你最近在看什么？',body:'留下一本想推荐的书，再说一句为什么喜欢它。',group:'阅读',author:'小林',status:'published',comments:[]},
+  {id:'walk',title:'分享一条下班散步路线',body:'从北门沿河走到小桥，来回大约四十分钟。',group:'生活',author:'一禾',status:'pending',comments:[]}
+];
+let state;
+try { state = JSON.parse(localStorage.getItem(key)); } catch {}
+state ||= {posts:seed,name:'访客'};
+const get = id => document.getElementById(id);
+function element(tag, value) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  return node;
+}
+function notice(message) { get('notice').textContent = message; }
+function commit(message) {
+  try { localStorage.setItem(key, JSON.stringify(state)); }
+  catch { message += ' 浏览器存储空间不足或不可用，本次更改仅保留到刷新前。'; }
+  render();
+  notice(message);
+}
+function button(title, action) {
+  const node = element('button', title);
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+function card(post) {
+  const node = element('article', '');
+  node.append(element('small', post.group + ' · ' + post.author), element('h2', post.title), element('p', post.body));
+  for (const src of post.images || []) {
+    const img = element('img', '');
+    img.src = src;
+    img.alt = '帖子图片';
+    node.append(img);
+  }
+  return node;
+}
+function render() {
+  const posts = get('posts');
+  const queue = get('queue');
+  posts.replaceChildren();
+  queue.replaceChildren();
+  for (const post of state.posts) {
+    if (post.status === 'published' && (!get('group').value || post.group === get('group').value)) {
+      const article = card(post);
+      article.append(button(post.liked ? '已点赞 · 1' : '点赞 · 0', () => {
+        post.liked = !post.liked;
+        commit(post.liked ? '已点赞' : '已取消点赞');
+      }));
+      for (const comment of post.comments) article.append(element('p', comment.author + '：' + comment.body));
+      const form = element('form', '');
+      form.className = 'comment';
+      const input = element('input', '');
+      input.placeholder = '写下你的评论';
+      input.setAttribute('aria-label', '评论内容');
+      input.required = true;
+      input.maxLength = 300;
+      form.append(input, element('button', '评论'));
+      form.onsubmit = event => {
+        event.preventDefault();
+        const body = input.value.trim();
+        if (!body) return;
+        post.comments.push({author:state.name,body});
+        commit('评论已发布');
+      };
+      article.append(form);
+      posts.append(article);
+    }
+    if (post.status === get('status').value) {
+      const article = card(post);
+      if (post.status === 'pending') {
+        const reason = element('input', '');
+        reason.placeholder = '填写驳回理由';
+        reason.setAttribute('aria-label', '驳回理由');
+        article.append(reason, button('通过', () => {
+          post.status = 'published';
+          commit('审核通过，帖子已进入信息流');
+        }), button('驳回', () => {
+          if (!reason.value.trim()) { reason.focus(); notice('请先填写驳回理由'); return; }
+          post.reason = reason.value.trim();
+          post.status = 'rejected';
+          commit('帖子已驳回');
+        }));
+      }
+      if (post.reason) article.append(element('p', '驳回理由：' + post.reason));
+      queue.append(article);
+    }
+  }
+  if (!posts.children.length) posts.append(element('aside', '这个小组暂时没有已发布的帖子。'));
+  if (!queue.children.length) queue.append(element('aside', '当前状态下没有帖子。'));
+}
+for (const tab of document.querySelectorAll('[data-page]')) tab.onclick = () => {
+  for (const id of ['feed','review','profile']) get(id).hidden = id !== tab.dataset.page;
+  get('nickname').elements.name.value = state.name;
+  notice('');
+};
+get('group').onchange = get('status').onchange = render;
+get('compose').onclick = () => {
+  get('post').hidden = !get('post').hidden;
+  if (!get('post').hidden) get('post').elements.title.focus();
+};
+get('nickname').onsubmit = event => {
+  event.preventDefault();
+  const name = event.currentTarget.elements.name.value.trim();
+  if (name) { state.name = name; commit('昵称已保存'); }
+};
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+get('post').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const {title,body,group,images} = form.elements;
+  const files = [...images.files];
+  if (!title.value.trim() || !body.value.trim()) return notice('请填写标题和正文');
+  if (files.length > 9 || files.some(file => !file.type.startsWith('image/') || file.size > 5 * 1024 * 1024)) {
+    return notice('请选择最多 9 张图片，每张不超过 5 MB');
+  }
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  try {
+    const post = {id:Date.now(),title:title.value.trim(),body:body.value.trim(),group:group.value,author:state.name,status:'pending',comments:[]};
+    post.images = await Promise.all(files.map(readImage));
+    state.posts.unshift(post);
+    form.reset();
+    form.hidden = true;
+    commit('帖子已提交，可在审核后台查看');
+  } catch { notice('图片读取失败，请重新选择图片'); }
+  finally { submit.disabled = false; }
+};
+render();
+</script>
+</html>

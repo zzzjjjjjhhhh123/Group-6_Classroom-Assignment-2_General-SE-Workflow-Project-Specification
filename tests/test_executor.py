@@ -124,7 +124,17 @@ class TestExecuteOffline(unittest.TestCase):
     def test_index_assembled(self):
         self.assertIn("index.html", self.res["files"])
         html = open(os.path.join(self.out, "index.html"), encoding="utf-8").read()
-        self.assertIn("sections/01-", html)
+        self.assertIn("<h2>首页模块</h2>", html)
+        self.assertNotIn("data-src=", html)
+
+    def test_case_a_has_interactive_preview_without_frontend_artifacts(self):
+        with tempfile.TemporaryDirectory() as out:
+            execute([], {}, "# 产品：轻社区 App（案例A）", out)
+            with open(os.path.join(out, "index.html"), encoding="utf-8") as entry:
+                html = entry.read()
+            self.assertIn('id="post"', html)
+            self.assertIn('id="review"', html)
+            self.assertNotIn("data-src=", html)
 
     def test_manifest(self):
         m = json.load(open(os.path.join(self.out, "manifest.json"), encoding="utf-8"))
@@ -170,6 +180,22 @@ class TestExecuteRetryAndFailure(unittest.TestCase):
         self.assertEqual(res["retried_task_ids"], ["T1"])
         self.assertIn("info", [e["event_type"] for e in res["events"]])
         self.assertEqual(client.calls, 3)  # T1 两次 + T2 一次
+
+    def test_incomplete_json_retries_as_a_single_raw_file(self):
+        from llm import IncompleteModelOutput
+
+        class IncompleteJsonClient(FakeClient):
+            def chat_json(self, system, user):
+                raise IncompleteModelOutput("Unterminated string")
+
+            def chat(self, messages):
+                return "<section>已恢复生成</section>"
+
+        res = execute(self.tasks, PLAN2, "# 社区平台", self.out, client=IncompleteJsonClient())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["retried_task_ids"], ["T1", "T2"])
+        with open(os.path.join(self.out, "index.html"), encoding="utf-8") as entry:
+            self.assertIn("<section>已恢复生成</section>", entry.read())
 
     def test_fail_blocks_downstream(self):
         client = FakeClient(fail_times=99)

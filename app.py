@@ -471,11 +471,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/build-file":
                 """托管真实执行产出的构建文件：raw 读取（预览/查看两用）。"""
                 raw_pid = (query.get("id") or [""])[0].strip()
-                if not raw_pid:
-                    return self._json({"ok": False, "error": "缺少项目编号"}, 400)
-                pid = _project_id(raw_pid)
+                build_id = (query.get("build_id") or [""])[0].strip()
+                if raw_pid:
+                    build_dir = os.path.join(_project_dir(_project_id(raw_pid)), "build")
+                elif re.fullmatch(r"[0-9a-f]{10}", build_id):
+                    build_dir = os.path.join(PROJECTS, "_exec", build_id)
+                else:
+                    return self._json({"ok": False, "error": "缺少有效的项目或构建编号"}, 400)
                 rel = (query.get("name") or [""])[0].strip()
-                base = os.path.realpath(os.path.join(_project_dir(pid), "build"))
+                base = os.path.realpath(build_dir)
                 fp = os.path.realpath(os.path.join(base, rel))
                 if fp != base and not fp.startswith(base + os.sep):
                     return self._json({"ok": False, "error": "非法路径"}, 400)
@@ -723,6 +727,10 @@ class Handler(BaseHTTPRequestHandler):
                     out_dir = os.path.join(_project_dir(pid), "build")
                 else:
                     out_dir = os.path.join(PROJECTS, "_exec", uuid.uuid4().hex[:10])
+                if rec is None:
+                    rec = _start_run(pid or None, "execute", {}, "真实执行")
+                    if rec is not None:
+                        run_id = rec.run_id
                 trace = _new_trace("execute")
                 started = time.time()
                 stage = open_span(rec, "execute", "real-executor").begin()
@@ -737,6 +745,8 @@ class Handler(BaseHTTPRequestHandler):
                 trace["llm_calls"] = [{"name": f"真实执行·{result['mode']}", "model": _LLM_CFG.model if client else "离线模板", "duration_ms": trace["duration_ms"], "ok": result["ok"]}]
                 result["trace"] = trace
                 result["project_id"] = pid
+                if not pid:
+                    result["build_id"] = os.path.basename(out_dir)
                 if rec is not None:
                     _finish_run(rec, "ok" if result["ok"] else "failed")
                     result["run_id"] = run_id

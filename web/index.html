@@ -82,7 +82,8 @@
 
   /* ---------- content ---------- */
   .content{display:flex; flex-direction:column; min-width:0; min-height:0}
-  .content > .workflow-config, .content > .trace-bar, .content > .tabs, .content > .logbar{flex:none}
+  .workflow-main{display:flex;flex-direction:column;flex:1 1 0;min-width:0;min-height:0}
+  .workflow-main > .workflow-config, .workflow-main > .trace-bar, .workflow-main > .tabs, .content > .logbar{flex:none}
   .tabs{display:flex; gap:2px; padding:8px 20px 0; background:var(--panel); border-bottom:1px solid var(--line)}
   .tab{
     padding:8px 16px; font-size:13px; cursor:pointer; color:var(--muted);
@@ -809,8 +810,7 @@
   .project-item:hover{background:#e8eaf0;border-color:transparent}.project-item.on{background:#e1e4eb;border-color:transparent;color:#293247}
   .sidebar-empty{padding:7px 10px;color:#999fac;font-size:11px;line-height:1.5}
   .sidebar-footer{margin-top:auto;padding:12px 8px 2px;border-top:1px solid #dfe2e8;color:#9399a5;font-size:10.5px}
-  .content:has(#pane-workspace.on){grid-template-rows:minmax(0,1fr) auto}
-  .content:has(#pane-workspace.on)>.workflow-config,.content:has(#pane-workspace.on)>.tabs{display:none}
+  .workflow-main:has(#pane-workspace.on)>.workflow-config{display:none}
   .content:has(#pane-workspace.on) .panes{padding:18px 22px}
   .content:has(#pane-workspace.on) #pane-workspace{min-height:100%}
   .workspace{display:block;min-height:0;max-width:none;margin:0}
@@ -823,7 +823,6 @@
   .workspace-files .file-add{margin-top:7px}
   .workspace-files .workspace-note{display:none}
   .workspace-chat{min-height:250px}
-  .tab[data-pane="workspace"]{display:none}
   @media(max-width:1050px){main{grid-template-columns:230px minmax(0,1fr)}}
   @media(max-width:760px){
     main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -966,6 +965,71 @@
     .kpi{padding:0 14px;min-width:78px}.hero-row{flex-wrap:wrap}.hero-actions{margin-left:0}
     .task-drawer{width:94vw}
   }
+
+  /* 工作区导航与操作层级 */
+  :root{--accent:#3455c8;--accent-soft:#eaf0ff;--muted:#58657a}
+  button:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent);outline-offset:3px
+  }
+  .tabs{
+    align-items:center;gap:6px;padding:10px clamp(12px,2vw,28px);
+    background:#fff;overflow-x:auto
+  }
+  button.tab{
+    flex:0 0 auto;min-height:40px;height:auto;padding:8px 14px;
+    border:1px solid transparent;border-radius:8px;color:#4d5b72;
+    font-size:14px;white-space:nowrap
+  }
+  button.tab:hover{background:#f2f5fb;color:#263a63}
+  button.tab.on{
+    border-color:#c9d7fb;background:var(--accent-soft);color:#2345ae;font-weight:700
+  }
+  .sidebar-new{border-color:#c5d3f8;background:#eef3ff;color:#2445a9}
+  .sidebar-new:hover{border-color:#9fb5ef;background:#e1eaff}
+  .sidebar-section{color:#58657a}
+  .spec-entry-actions button,.idea-actions button,.idea-confirm button{min-height:42px;height:auto}
+  .plan-hero{padding:18px 20px}
+  .hero-row{align-items:flex-start;flex-direction:column;gap:12px}
+  .hero-eyebrow{font-size:12px;color:#576783;font-weight:700;letter-spacing:0}
+  .hero-actions{margin-left:0;flex-wrap:wrap;flex-shrink:1}
+  .hero-actions button,.hero-actions .menu summary{min-height:38px;height:auto;padding:7px 13px}
+  .hero-actions button.primary{padding-inline:17px}
+  .hero-actions .menu-pop{left:0;right:auto;top:calc(100% + 4px)}
+  .hero-actions .scenario-action{color:#844010;background:#fff8ed;border-color:#efd4b7}
+  .hero-actions .scenario-action:hover{background:#fff0dc;border-color:#dcae7d}
+  .exec-status:not(:empty){margin:10px 0 0;font-size:13px;color:#33496d;overflow-wrap:anywhere}
+  .kpi-row{margin-top:16px;padding-top:14px;row-gap:10px}
+  .exec-file button{min-height:34px;height:auto;border-color:#c7d2e7}
+  .exec-file button.accent:hover{background:#2848b7;border-color:#2848b7}
+  .exec-entry-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+  button.loghead{
+    flex:0 0 auto;width:100%;height:auto;min-height:36px;border:0;border-radius:0;text-align:left
+  }
+  button.loghead:focus-visible{outline-offset:-3px}
+  .logbar.collapsed .logbody{display:none}
+  @media(min-width:1100px){
+    .content{flex-direction:row}
+    .content > .logbar{
+      flex:0 0 auto;width:clamp(250px,22vw,340px);min-height:0;max-height:none;
+      border-top:0;border-left:1px solid var(--line);box-shadow:none;transition:none
+    }
+    .content > .logbar.collapsed{width:145px;max-height:none}
+    button.loghead{padding:12px 14px;border-bottom:1px solid var(--line)}
+    .logbody{flex:1;min-height:0;padding:8px 12px}
+    .logbody .ev{
+      grid-template-columns:auto minmax(0,1fr);gap:1px 10px;
+      padding:7px 0;border-bottom:1px solid var(--line)
+    }
+    .logbody .ev .m{grid-column:1 / -1;overflow-wrap:anywhere}
+  }
+  @media(max-width:760px){
+    .app-sidebar{grid-template-columns:auto auto minmax(0,1fr)}
+    .tabs{padding:8px 12px}
+    button.tab{font-size:13px;padding-inline:11px}
+    .idea-actions,.idea-confirm{align-items:flex-start;flex-wrap:wrap}
+    .plan-hero{padding:14px}
+    .hero-actions{gap:6px}
+  }
 </style>
 </head>
 <body>
@@ -992,6 +1056,7 @@
     <div class="sidebar-footer">SE Workflow · 本地工作区</div>
   </aside>
   <div class="content">
+    <div class="workflow-main">
     <div class="workflow-config" id="workflowConfig">
       <div class="wf-bar">
         <button class="wf-toggle" id="wfToggle" type="button"><span class="wf-caret">▸</span>⚙ 工作流配置</button>
@@ -1011,11 +1076,11 @@
     </div>
     <div class="trace-bar" id="traceBar"></div>
     <div class="tabs">
-      <div class="tab on" data-pane="spec">规格解析 <span class="n" id="nSpec"></span></div>
-      <div class="tab" data-pane="tasks">任务分解 <span class="n" id="nTask"></span></div>
-      <div class="tab" data-pane="plan">编排与可视化 <span class="n" id="nPlan"></span></div>
-      <div class="tab" data-pane="runs">运行与复盘</div>
-      <div class="tab" data-pane="workspace">项目工作区</div>
+      <button type="button" class="tab on" data-pane="spec" aria-current="page">规格解析 <span class="n" id="nSpec"></span></button>
+      <button type="button" class="tab" data-pane="tasks">任务分解 <span class="n" id="nTask"></span></button>
+      <button type="button" class="tab" data-pane="plan">编排与可视化 <span class="n" id="nPlan"></span></button>
+      <button type="button" class="tab" data-pane="runs">运行与复盘</button>
+      <button type="button" class="tab" data-pane="workspace" disabled>项目文件与对话</button>
     </div>
 
     <div class="panes">
@@ -1121,8 +1186,9 @@
       </div>
     </div>
     <div class="file-preview" id="filePreview"><div class="file-preview-card"><div class="file-preview-head"><span id="previewName">文件</span><button id="closePreviewBtn">关闭</button></div><pre id="previewContent"></pre></div></div>
+    </div>
     <div class="logbar collapsed" id="logbar">
-      <div class="loghead" id="loghead"><b>事件流</b><span id="logCount">0 条</span><span style="margin-left:auto">点击展开 / 折叠</span></div>
+      <button class="loghead" id="loghead" type="button" aria-expanded="false" aria-controls="logBody"><b>事件流</b><span id="logCount">0 条</span><span id="logToggleIcon" style="margin-left:auto" aria-hidden="true">▸</span></button>
       <div class="logbody" id="logBody"></div>
     </div>
   </div>
@@ -1314,7 +1380,7 @@ async function run(requireCompleteSpec = false) {
   if (!text) return;
   if (state.busy) return;
   setBusy(true);
-  $("#logbar").classList.remove("collapsed");
+  setLogExpanded(true);
   try {
     const payload = {
       spec_text: text,
@@ -1387,6 +1453,7 @@ function setBusy(b) {
   $("#makeDraftBtn").disabled = b;
   $("#ideaRunBtn").disabled = b || !$("#ideaConfirmCheck").checked;
   $("#runBtn").innerHTML = b ? '<span class="spinner"></span> 处理中…' : "解析并分解";
+  updateExecuteControls();
 }
 
 function setEntryMode(mode) {
@@ -2021,6 +2088,9 @@ function renderPlan() {
         <span class="hero-meta">${esc(strategyLabel(p.strategy))} · ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</span>
       </div>
       <div class="hero-actions">
+        <button id="execBtn" class="primary" type="button"${state.busy ? " disabled" : ""}>${state.executing ? "正在生成代码…" : "真实执行 · 生成代码"}</button>
+        <button id="viewExecBtn" type="button">查看运行与产物</button>
+        <button id="simBtn" type="button">演练推进</button>
         <details class="menu" id="exportMenu">
           <summary>⭳ 导出<i> ▾</i></summary>
           <div class="menu-pop">
@@ -2028,11 +2098,10 @@ function renderPlan() {
             <button id="exportMermaidBtn" type="button">Mermaid 流程图</button>
           </div>
         </details>
-        <button id="simBtn" class="ghost" type="button">▷ 演练推进</button>
-        <button id="execBtn" class="ghost" type="button">⚙ 真实执行</button>
-        <button id="simFailBtn" class="primary" type="button">⚡ 注入失败 → 重排</button>
+        <button id="simFailBtn" class="scenario-action" type="button">模拟失败并重排</button>
       </div>
       </div>
+      <p class="exec-status" id="execStatus" role="status">${esc(state.execStatus || "")}</p>
       <div class="kpi-row">
         <div class="kpi"><b>${st.task_count || 0}</b><span>任务</span></div>
         <div class="kpi"><b>${st.batch_count || 0}</b><span>批次</span></div>
@@ -2158,8 +2227,12 @@ function renderPlan() {
   });
   const sim = $("#simBtn");
   if (sim) sim.onclick = simulateRun;
-  const exec = $("#execBtn");
-  if (exec) exec.onclick = executeRun;
+  const viewExec = $("#viewExecBtn");
+  if (viewExec) viewExec.onclick = () => {
+    switchTab("runs");
+    const output = $("#execOutput");
+    if (!output.hidden) output.scrollIntoView({ block: "nearest" });
+  };
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
   const exWbs = $("#exportWbsBtn");
@@ -2716,6 +2789,7 @@ let lastDraftRunId = "", draftReceivedAt = 0, lastReview = null;
 async function loadRuns() {
   const sel = $("#runSelect");
   if (!sel) return;
+  loadSavedExecOutput();
   const params = state.project ? "?project_id=" + encodeURIComponent(state.project.id) : "";
   try {
     const data = await api("/api/runs" + params);
@@ -2730,6 +2804,27 @@ async function loadRuns() {
         esc(when + " · " + label + " · " + dur + " · " + (r.template || "")) + "</option>";
     }).join("");
   } catch (e) { /* 列表失败不影响主流程 */ }
+}
+
+async function loadSavedExecOutput() {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  const currentResult = state.execResult;
+  const params = new URLSearchParams({id: projectId, name: "manifest.json"});
+  try {
+    const manifest = await api("/api/build-file?" + params);
+    if (!Array.isArray(manifest.files)) return;
+    if (["web", "miniprogram"].includes(manifest.kind) && !manifest.files.includes("index.html")) {
+      params.set("name", "index.html");
+      const entry = await fetch(API_BASE + "/api/build-file?" + params);
+      if (entry.ok) manifest.files.unshift("index.html");
+    }
+    if (state.project?.id === projectId && state.execResult === currentResult) {
+      renderExecOutput({...manifest, project_id: projectId});
+    }
+  } catch (error) {
+    // 新项目尚无构建清单，继续保留当前执行结果。
+  }
 }
 
 function renderRunMetrics(review) {
@@ -3080,7 +3175,7 @@ async function replayRun() {
     const data = await api("/api/run?id=" + encodeURIComponent(id));
     const evs = data.events || [];
     if (!evs.length) { logEvent("warn", "replay", "跳过", "这条记录没有事件"); return; }
-    $("#logbar").classList.remove("collapsed");
+    setLogExpanded(true);
     switchTab("plan");
     logEvent("info", "replay", "回放", "开始回放 " + id + "：共 " + evs.length + " 条事件");
     evs.forEach((e, i) => setTimeout(() => {
@@ -3138,23 +3233,44 @@ async function simulateRun() {
 }
 
 /* ---------------- 真实执行 ---------------- */
+function updateExecuteControls() {
+  const button = $("#execBtn");
+  if (button) {
+    button.disabled = state.busy;
+    button.textContent = state.executing ? "正在生成代码…" : "真实执行 · 生成代码";
+  }
+  const status = $("#execStatus");
+  if (status) status.textContent = state.execStatus || "";
+}
+
 async function executeRun() {
-  if (!state.plan || !state.tasks || state.busy) return;
+  if (state.busy) return;
+  if (!state.plan || !state.tasks?.length) {
+    state.execStatus = "请先生成包含任务的编排计划。";
+    updateExecuteControls();
+    return;
+  }
+  state.executing = true;
+  state.execStatus = "正在按批次生成代码。使用在线模型时，每个任务可能需要几十秒。";
   setBusy(true);
+  setLogExpanded(true);
   logEvent("info", "exec", "启动", "真实执行已开始：按编排计划逐任务生成代码文件（LLM 模式约每任务 20-40 秒，请耐心等待；离线模板模式秒出）");
   try {
+    const projectId = state.project?.id;
+    const previous = state.execResult;
     const payload = {
       spec: state.spec,
       spec_text: ($("#specText") ? $("#specText").value : "") || "",
       tasks: state.tasks, plan: state.plan,
-      done_task_ids: state.doneIds || [],
+      done_task_ids: projectId && previous?.project_id === projectId && previous.tasks === state.tasks
+        ? previous.done_task_ids : [],
       max_tasks: 12,
     };
     if (state.project && state.project.id) payload.project_id = state.project.id;
     if (state.runId) payload.run_id = state.runId;
     const data = await api("/api/execute", payload);
     if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
-    state.execResult = data;
+    state.execResult = { ...data, tasks: payload.tasks };
     const evs = data.events || [];
     evs.forEach((e, i) => setTimeout(() => {
       logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : e.event_type === "block" ? "warn" : "info", "exec", e.task_id || "exec", e.message);
@@ -3164,6 +3280,10 @@ async function executeRun() {
     const fails = data.failed_task_ids || [];
     const defers = data.deferred_task_ids || [];
     const doneCnt = (data.task_results || []).filter(r => r.status === "done" && !r.skipped).length;
+    const summary = `本次生成 ${doneCnt} 个任务，共 ${(data.files || []).length} 个文件。`;
+    state.execStatus = (fails.length ? `${fails.length} 个任务失败。` : "") + summary
+      + (defers.length ? `另有 ${defers.length} 个任务延后，可再次点击继续执行。` : "")
+      + "点击「查看运行与产物」查看详情。";
     if (fails.length) {
       state.failIds = [...new Set([...(state.failIds || []), ...fails])];
       logEvent("error", "exec", "部分失败", `${fails.length} 个任务生成失败（已自动重试），下游已阻塞：${fails.join("、")}；修复后可重新执行，未完成任务会续跑`);
@@ -3173,22 +3293,28 @@ async function executeRun() {
     renderExecOutput(data);
     setTimeout(loadRuns, 800);
   } catch (e) {
-    logEvent("error", "exec", "失败", "真实执行请求失败：" + (e.message || e));
-  } finally { setBusy(false); }
+    state.execStatus = "真实执行请求失败：" + (e.message || e);
+    logEvent("error", "exec", "失败", state.execStatus);
+  } finally {
+    state.executing = false;
+    setBusy(false);
+  }
 }
 
 function renderExecOutput(data) {
   const box = $("#execOutput");
   if (!box) return;
   box.hidden = false;
-  const pid = data.project_id || "";
+  const files = data.files || [];
+  const locator = data.project_id ? {id: data.project_id} : {build_id: data.build_id};
+  const canPreview = Boolean(data.project_id || data.build_id);
+  const fileUrl = name => API_BASE + "/api/build-file?" + new URLSearchParams({...locator, name});
   const fails = data.failed_task_ids || [];
-  const fileRows = (data.files || []).map(f => {
+  const fileRows = files.map(f => {
     const isEntry = f === "index.html" || f === "main.py";
     return `<div class="exec-file${isEntry ? " entry" : ""}">
       <span class="exec-file-name" title="${esc(f)}">${esc(f)}</span>
-      <button data-view="${esc(f)}" type="button">查看</button>
-      ${isEntry && pid ? `<button data-open="${esc(f)}" type="button" class="accent">▶ ${f === "index.html" ? "打开应用" : "查看入口"}</button>` : ""}
+      <button data-view="${esc(f)}" type="button"${canPreview ? "" : " disabled"}>查看</button>
     </div>`;
   }).join("");
   box.innerHTML = `
@@ -3199,15 +3325,22 @@ function renderExecOutput(data) {
       ${(data.deferred_task_ids || []).length ? `<span class="tt">${data.deferred_task_ids.length} 个任务延后</span>` : ""}
       ${fails.length ? `<span class="tt bad">${fails.length} 个任务失败</span>` : `<span class="tt ok">全部任务成功</span>`}
     </div>
+    <div class="exec-entry-actions">
+      ${!canPreview ? '<span>这次运行缺少预览编号，更新后请重新执行。</span>'
+        : files.includes("index.html") ? '<button class="primary" id="openBuildApp" type="button">▶ 打开应用</button><span>index.html</span>'
+        : files.includes("main.py") ? '<button class="primary" data-view="main.py" type="button">查看 Python 入口</button>'
+        : '<span>本次运行没有生成网页入口。</span>'}
+    </div>
     <div class="exec-files">${fileRows}</div>`;
-  box.querySelectorAll("[data-view]").forEach(b => b.onclick = () => viewBuildFile(pid, b.dataset.view));
-  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () =>
-    window.open("/api/build-file?id=" + encodeURIComponent(pid) + "&name=" + encodeURIComponent(b.dataset.open), "_blank"));
+  box.querySelectorAll("[data-view]").forEach(b => b.onclick = () => viewBuildFile(fileUrl(b.dataset.view), b.dataset.view));
+  const openApp = $("#openBuildApp");
+  if (openApp) openApp.onclick = () => window.open(fileUrl("index.html"), "_blank", "noopener");
 }
 
-async function viewBuildFile(pid, name) {
+async function viewBuildFile(url, name) {
   try {
-    const r = await fetch("/api/build-file?id=" + encodeURIComponent(pid) + "&name=" + encodeURIComponent(name));
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(await r.text());
     const text = await r.text();
     $("#previewName").textContent = name;
     $("#previewContent").textContent = text;
@@ -3265,6 +3398,16 @@ function markChipDone(id) {
 }
 
 /* ---------------- 事件流 ---------------- */
+function setLogExpanded(expanded) {
+  $("#logbar").classList.toggle("collapsed", !expanded);
+  $("#loghead").setAttribute("aria-expanded", String(expanded));
+  $("#logToggleIcon").textContent = expanded ? "▾" : "▸";
+  if (expanded) {
+    const body = $("#logBody");
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
 function logEvent(etype, phase, id, message) {
   const box = $("#logBody");
   const div = document.createElement("div");
@@ -3285,7 +3428,7 @@ function playEvents(events) {
   });
   if (events.length) {
     // 播报完 1.5 秒后自动收起，把屏幕留给结果
-    setTimeout(() => $("#logbar").classList.add("collapsed"), events.length * 70 + 1500);
+    setTimeout(() => setLogExpanded(false), events.length * 70 + 1500);
   }
 }
 
@@ -3301,8 +3444,17 @@ function updateCounts() {
 }
 
 function switchTab(name) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.pane === name));
-  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + name));
+  const target = document.getElementById("pane-" + name);
+  if (!target) return;
+  const changed = !target.classList.contains("on");
+  document.querySelectorAll(".tab").forEach(t => {
+    const active = t.dataset.pane === name;
+    t.classList.toggle("on", active);
+    if (active) t.setAttribute("aria-current", "page");
+    else t.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p === target));
+  if (changed) $(".panes").scrollTop = 0;
   $("#workflowNav").classList.toggle("on", name !== "workspace");
   if (name === "runs") loadRuns();
 }
@@ -3311,6 +3463,9 @@ function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"
 function escapeXml(s) { return esc(s); }
 
 /* ---------------- 绑定 ---------------- */
+$("#pane-plan").addEventListener("click", event => {
+  if (event.target.closest("#execBtn")) executeRun();
+});
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => switchTab(t.dataset.pane));
 $("#loadRunBtn").onclick = () => openRunReview();
 $("#replayRunBtn").onclick = replayRun;
@@ -3374,7 +3529,7 @@ function syncReplanMini() { $("#rePlanMiniBtn").hidden = $("#rePlanBtn").disable
 new MutationObserver(syncReplanMini).observe($("#rePlanBtn"), {attributes: true, attributeFilter: ["disabled"]});
 syncReplanMini();
 $("#clearBtn").onclick = () => { $("#specText").value = ""; };
-$("#loghead").onclick = () => $("#logbar").classList.toggle("collapsed");
+$("#loghead").onclick = () => setLogExpanded($("#logbar").classList.contains("collapsed"));
 $("#st1").onclick = () => switchTab("spec");
 $("#st2").onclick = () => switchTab("tasks");
 $("#st3").onclick = () => switchTab("plan");
@@ -3501,7 +3656,7 @@ function renderProjectList() {
   const box = $("#projectList");
   if (!state.projects.length) { box.innerHTML = '<div class="sidebar-empty">还没有项目。点击上方“新建项目”开始。</div>'; return; }
   box.innerHTML = state.projects.map(p => `<button class="project-item ${state.project && p.id === state.project.id ? "on" : ""}" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>更新于 ${esc(formatLocalTime(p.updated_at))}</small></button>`).join("");
-  box.querySelectorAll(".project-item").forEach(b => b.onclick = async () => { switchTab("workspace"); await openProject(b.dataset.id); });
+  box.querySelectorAll(".project-item").forEach(b => b.onclick = () => openProject(b.dataset.id, {showWorkflow: true}));
   renderEntryScope();
 }
 function formatLocalTime(value) {
@@ -3516,21 +3671,31 @@ async function createProject() {
   try {
     const data = await api("/api/projects", {name}); input.value = "";
     $("#sidebarProjectCreate").classList.remove("on");
-    await loadProjects(); if (data.project) { switchTab("workspace"); await openProject(data.project.id); }
+    await loadProjects();
+    if (data.project) await openProject(data.project.id, {showWorkflow: true});
   } catch (e) { alert(e.message); }
   finally { btn.disabled = false; }
 }
-async function openProject(id) {
+async function openProject(id, {showWorkflow = false} = {}) {
   try {
     // 切项目前先把当前项目的草稿落盘，避免“上一份输入被后一个项目盖掉”
     if (state.project && state.project.id !== id && entrySaveTimer) await flushEntrySave();
     const data = await api("/api/project?id=" + encodeURIComponent(id));
+    if (state.project?.id !== data.id) $("#execOutput").hidden = true;
     state.project = data; state.selectedContext = new Set();
+    $('.tab[data-pane="workspace"]').disabled = false;
     renderProjectList(); renderProject(); renderEntryScope();
     restoreWorkflow(data.workflow);
     restoreEntry(data.entry);
+    if (showWorkflow) switchTab(state.plan ? "plan" : "spec");
     loadRuns();
-  } catch (e) { $("#chatStatus").textContent = e.message; }
+  } catch (e) {
+    $("#chatStatus").textContent = e.message;
+    if (showWorkflow) {
+      setLogExpanded(true);
+      logEvent("error", "project", "打开失败", e.message);
+    }
+  }
 }
 
 /* ---------- 项目级工作流状态：每个项目有自己独立的规格/任务/编排 ---------- */

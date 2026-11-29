@@ -21,6 +21,10 @@ class LLMError(Exception):
     pass
 
 
+class IncompleteModelOutput(LLMError):
+    pass
+
+
 class DeepSeekClient:
     def __init__(self, cfg: LLMConfig):
         if not cfg.available:
@@ -57,7 +61,10 @@ class DeepSeekClient:
         }
         data = self._post(payload)
         try:
-            return data["choices"][0]["message"]["content"] or ""
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise IncompleteModelOutput("模型输出达到长度上限，内容被截断")
+            return choice["message"]["content"] or ""
         except (KeyError, IndexError) as e:
             raise LLMError(f"响应结构异常：{str(data)[:200]}") from e
 
@@ -82,7 +89,7 @@ class DeepSeekClient:
                     }
                 )
                 time.sleep(0.6)
-        raise LLMError(f"模型未返回合法 JSON：{last_err}")
+        raise IncompleteModelOutput(f"模型未返回合法 JSON：{last_err}")
 
 
 def _extract_json(text: str) -> Any:
