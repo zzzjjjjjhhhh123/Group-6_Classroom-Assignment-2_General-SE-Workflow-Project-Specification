@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import datetime
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import STRATEGIES, OrchestrateConfig
 from contracts import (
@@ -35,6 +35,9 @@ def orchestrate(
     spec: DesignSpec,
     cfg: OrchestrateConfig,
     plan_seq: int = 1,
+    version: int = 1,
+    supersedes: Optional[Dict[str, Any]] = None,
+    config_fingerprint: str = "",
 ) -> ExecutionPlan:
     graph = TaskGraph(tasks)
     errors = validate_tasks(tasks, spec)
@@ -102,6 +105,9 @@ def orchestrate(
         strategy=cfg.strategy,
         blocked=blocked,
         generated_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        version=version,
+        supersedes=dict(supersedes or {}),
+        config_fingerprint=config_fingerprint,
     )
     plan.valid = not errors
     plan.errors = errors

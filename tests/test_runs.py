@@ -194,5 +194,54 @@ class PipelineInstrumentationTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(rec.dir, "artifacts", "plan_v1.json")))
 
 
+class RunArtifactsTest(unittest.TestCase):
+    """M3 可视化的数据源：/api/run 附带的计划与任务产物明细。"""
+
+    def test_run_artifacts_returns_plan_and_tasks_detail(self):
+        import app
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = RunRecorder.start(tmp.name, template="web-app")
+        pipe = Pipeline()
+        pipe.llm_cfg.enabled = False
+        pipe.llm_cfg.api_key = ""
+        result = pipe.run(SPEC, DecomposeConfig(granularity="coarse"), OrchestrateConfig(max_parallel=2), recorder=rec)
+        rec.finish("ok" if result.get("ok") else "failed")
+
+        saved = app.ROOT
+        app.ROOT = tmp.name
+        try:
+            arts = app._run_artifacts(rec.run_id)
+            self.assertEqual(app._run_artifacts("不存在"), {})
+        finally:
+            app.ROOT = saved
+
+        plan = arts.get("plan_detail") or {}
+        tasks = arts.get("tasks_detail") or []
+        self.assertTrue(plan.get("batches"), "计划产物应包含批次")
+        self.assertTrue(plan.get("stats"))
+        self.assertTrue(tasks and tasks[0].get("task_id"), "任务产物应包含任务清单")
+        # 计划批次里的任务都能在任务清单里找到（甘特双条需要两份对齐）
+        ids = {t["task_id"] for t in tasks}
+        for b in plan["batches"]:
+            for tid in b["task_ids"]:
+                self.assertIn(tid, ids)
+
+    def test_run_artifacts_tolerates_missing_files(self):
+        import app
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rec = RunRecorder.start(tmp.name, template="t")
+        rec.finish("ok")
+        saved = app.ROOT
+        app.ROOT = tmp.name
+        try:
+            self.assertEqual(app._run_artifacts(rec.run_id), {})
+        finally:
+            app.ROOT = saved
+
+
 if __name__ == "__main__":
     unittest.main()

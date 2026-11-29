@@ -1,0 +1,115 @@
+<!doctype html>
+<!-- SE Workflow assembly -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>校园猫助</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6ef;color:#23362e;font:15px/1.6 system-ui,sans-serif}
+header{background:#203e32;color:white}header div,main{width:min(100% - 32px,1050px);margin:auto}
+header div{padding:14px 0;font-weight:750;font-size:19px}main{padding:26px 0}
+.hero{background:#dfebd8;border-radius:18px;padding:clamp(20px,5vw,42px);margin-bottom:24px}
+h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(31px,5vw,48px);line-height:1.2}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:14px;margin:14px 0 24px}
+article,form,.records{padding:17px;border-radius:14px;background:white;border:1px solid #dee6da}
+article{border-top:4px solid #86a17e}article small,.muted{color:#52665b}
+label{display:block;margin:0 0 10px}input,select,textarea,button{font:inherit;border:1px solid #a8bbac;border-radius:8px;padding:7px 10px}
+label input,label select,label textarea{display:block;width:100%;margin-top:4px;background:white;color:inherit}
+button{cursor:pointer;color:#244436;background:white}button.primary{background:#285842;border-color:#285842;color:white}
+a{color:#24553d}button:hover{filter:brightness(.94)}:focus-visible{outline:2px solid #2c684e;outline-offset:2px}
+.records li{padding:7px 0;overflow-wrap:anywhere}.feedback{color:#24553d;margin-top:8px}
+section{margin-top:24px}textarea{resize:vertical;min-height:75px}
+</style>
+<header><div>校园猫助</div></header>
+<main>
+  <div class="hero">
+    <h1>发现校园里的猫咪</h1>
+    <p>浏览猫咪档案，记录需要帮助的情况，或为待领养的猫咪申请一个家。</p>
+    <a href="#report">提交救助上报</a>
+  </div>
+  <section aria-labelledby="cats-title">
+    <h2 id="cats-title">猫咪档案</h2>
+    <label for="filter">筛选状态 <select id="filter"><option value="">全部</option><option>待领养</option><option>照护中</option></select></label>
+    <div class="grid" id="cats"></div>
+  </section>
+  <div class="grid">
+    <form id="report">
+      <h2>提交救助上报</h2>
+      <label>发现地点<input name="location" required maxlength="100"></label>
+      <label>情况描述<textarea name="details" required maxlength="500"></textarea></label>
+      <button class="primary">保存上报</button>
+      <p class="feedback" role="status"></p>
+    </form>
+    <form id="adopt">
+      <h2>填写领养申请</h2>
+      <label>申请领养的猫咪<select name="cat" required><option value="">请选择</option></select></label>
+      <label>照护计划<textarea name="details" required maxlength="500"></textarea></label>
+      <button class="primary">保存申请</button>
+      <p class="feedback" role="status"></p>
+    </form>
+  </div>
+  <section class="records"><h2>我的记录</h2><ul id="records"></ul></section>
+  <p class="muted">本地演示。猫咪档案为示例，表单记录只保存在当前浏览器。</p>
+</main>
+<script>
+const cats = [
+  {name:'橘子', place:'图书馆东侧', status:'待领养', detail:'亲人，喜欢在傍晚到花坛边活动。'},
+  {name:'墨墨', place:'南门自行车棚', status:'待领养', detail:'慢热，熟悉后会主动靠近。'},
+  {name:'奶盖', place:'学生服务中心', status:'照护中', detail:'正在由志愿者照护，请留意现场提示。'}
+];
+const key = 'se-workflow-campus-cat-records-v1';
+const byId = id => document.getElementById(id);
+let records = [];
+try { records = JSON.parse(localStorage.getItem(key)) || []; } catch {}
+function item(tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  return element;
+}
+function renderCats() {
+  const status = byId('filter').value;
+  const cards = cats.filter(cat => !status || cat.status === status).map(cat => {
+    const card = item('article', '');
+    card.append(item('small', cat.status + ' · ' + cat.place), item('h3', cat.name), item('p', cat.detail));
+    if (cat.status === '待领养') {
+      const apply = item('button', '申请领养');
+      apply.onclick = () => {
+        const field = byId('adopt').elements.cat;
+        field.value = cat.name;
+        field.focus();
+      };
+      card.append(apply);
+    }
+    return card;
+  });
+  byId('cats').replaceChildren(...cards);
+}
+function renderRecords() {
+  byId('records').replaceChildren(...(records.length
+    ? records.map(record => item('li', record))
+    : [item('li', '还没有上报或申请。')]));
+}
+for (const cat of cats.filter(cat => cat.status === '待领养')) {
+  byId('adopt').elements.cat.append(item('option', cat.name));
+}
+for (const id of ['report', 'adopt']) {
+  byId(id).onsubmit = event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const details = form.elements.details.value.trim();
+    const label = form.elements[id === 'report' ? 'location' : 'cat'].value.trim();
+    if (!details || !label) return;
+    records.unshift((id === 'report' ? '救助上报' : '领养申请') + ' · ' + label + '：' + details);
+    let feedback = '已保存，可在「我的记录」查看。';
+    try { localStorage.setItem(key, JSON.stringify(records)); }
+    catch { feedback = '浏览器无法持久保存，记录仅保留到刷新前。'; }
+    form.reset();
+    form.querySelector('[role="status"]').textContent = feedback;
+    renderRecords();
+  };
+}
+byId('filter').onchange = renderCats;
+renderCats();
+renderRecords();
+</script>
+</html>

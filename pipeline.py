@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -20,6 +21,7 @@ from contracts import (
     Task,
     WorkflowEvent,
     check_coverage,
+    validate_coverage_gate,
     validate_spec,
     validate_tasks,
 )
@@ -48,6 +50,25 @@ class EventLog:
         self.events.append(ev)
         if self.sink:
             self.sink(ev)
+
+
+def _config_fingerprint(dcfg: DecomposeConfig, ocfg: OrchestrateConfig) -> str:
+    """配置指纹：分解+编排配置的确定性哈希。同一版本内配置漂移可被比对发现。"""
+    blob = json.dumps({"decompose": dcfg.to_dict(), "orchestrate": ocfg.to_dict()}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:10]
+
+
+def _next_version(old_plan: Optional[Dict[str, Any]]) -> int:
+    """旧版本号 +1；无旧版本视为首版之后的首次修订。"""
+    try:
+        return int((old_plan or {}).get("version") or 0) + 1
+    except (TypeError, ValueError):
+        return 2
+
+
+def _supersedes_of(old_plan: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    old = old_plan if isinstance(old_plan, dict) else {}
+    return {"plan_id": old.get("plan_id", ""), "version": old.get("version") or 0, "generated_at": old.get("generated_at", "")}
 
 
 class Pipeline:
@@ -140,6 +161,7 @@ class Pipeline:
         # ---- 质量检查（分工③） ----
         qual_stage = open_span(recorder, "quality", "quality").begin()
         coverage = check_coverage(tasks, spec)
+        validation = validate_coverage_gate(tasks, spec)
         qual_stage.end(coverage_ratio=coverage["coverage_ratio"], executable_coverage_ratio=coverage["executable_coverage_ratio"])
         _emit(recorder, "artifact.produced", stage="quality", actor="quality", data={"kind": "coverage", "count": len(coverage.get("missing_requirements") or []), "quality": coverage})
         if coverage.get("missing_requirements"):
@@ -159,6 +181,28 @@ class Pipeline:
             log.push("quality", "warn", "缺少交付物的任务：" + "、".join(coverage["missing_deliverables"]))
         if coverage["missing_criteria"]:
             log.push("quality", "warn", "缺少验收标准的任务：" + "、".join(coverage["missing_criteria"]))
+        # 覆盖分级校验：Error=覆盖缺口，Warning=质量隐患；fail-visible，不拦计划但必须显式呈现
+        for issue in validation["issues"]:
+            log.push("quality", "error" if issue["level"] == "error" else "warn", issue["message"])
+        if validation["issues"]:
+            _emit(
+                recorder,
+                "anomaly" if validation["error_count"] else "quality.issue",
+                stage="quality",
+                data={
+                    "code": "coverage_gate",
+                    "errors": validation["error_count"],
+                    "warnings": validation["warning_count"],
+                    "issues": validation["issues"][:20],
+                },
+            )
+            log.push(
+                "quality",
+                "error" if validation["error_count"] else "warn",
+                f"覆盖校验{'未通过' if not validation['ok'] else '有提醒'}：{validation['error_count']} 个缺口 / {validation['warning_count']} 个提醒",
+            )
+        else:
+            log.push("quality", "info", "覆盖分级校验通过：需求与整体验收条件均有任务认领")
 
         # ---- 编排 ----
         structure_errors = validate_tasks(tasks, spec)
@@ -167,8 +211,16 @@ class Pipeline:
                 log.push("orchestrate", "warn", "契约校验：" + err)
         self.plan_seq += 1
         plan_stage = open_span(recorder, "orchestrate", "orchestrator", strategy=ocfg.strategy).begin()
-        plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=1, config_fingerprint=_config_fingerprint(dcfg, ocfg))
         plan_stage.end(batches=len(plan.batches), critical_path_days=plan.stats.get("critical_path_days", 0), valid=plan.valid)
+        _emit(
+            recorder,
+            "plan.version",
+            stage="orchestrate",
+            actor="orchestrator",
+            data={"plan_id": plan.plan_id, "version": 1, "supersedes": {}, "config_fingerprint": plan.config_fingerprint},
+        )
+        log.push("orchestrate", "info", f"计划冻结为 v{plan.version}（配置指纹 {plan.config_fingerprint}），后续修改将生成新版本")
         if not plan.valid:
             log.push("orchestrate", "error", "计划未通过校验：" + "；".join(plan.errors))
             _emit(recorder, "anomaly", stage="orchestrate", data={"code": "plan_invalid", "detail": "；".join(plan.errors)[:200]})
@@ -206,6 +258,7 @@ class Pipeline:
             "tasks": [t.to_dict() for t in tasks],
             "plan": plan.to_dict(),
             "coverage": coverage,
+            "validation": validation,
             "meta": {**meta, "llm": self.llm_cfg.to_dict(), "decompose_config": dcfg.to_dict(), "orchestrate_config": ocfg.to_dict()},
             "events": _ev(log),
         }
@@ -221,10 +274,13 @@ class Pipeline:
         # 人工改过的任务保留人工标记，避免被当成规则产物
         log.push("review", "info", f"人工审核完成，提交 {len(tasks)} 条任务，开始重新编排")
         self.plan_seq += 1
-        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        old_payload = payload.get("plan") if isinstance(payload.get("plan"), dict) else (self.last_plan.to_dict() if self.last_plan else None)
+        rv = _next_version(old_payload)
+        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=rv, supersedes=_supersedes_of(old_payload), config_fingerprint=_config_fingerprint(DecomposeConfig(), ocfg))
         for err in new_plan.errors:
             log.push("orchestrate", "warn", "契约校验：" + err)
         log.push("orchestrate", "info", f"生成 {new_plan.plan_id}（策略：{ocfg.strategy}），{len(new_plan.batches)} 个批次")
+        log.push("plan", "info", f"人工修订生成新版本 v{new_plan.version}，旧版本 v{(new_plan.supersedes.get('version') or 0)} 已冻结、不可变，可对比回滚")
 
         diff: List[str] = []
         if isinstance(self.last_plan, type(new_plan)):
@@ -282,16 +338,30 @@ class Pipeline:
             f"动态重排触发：{len(failed)} 条失败返工、{len(done_ids)} 条已完成（不再排期），其余任务按策略「{ocfg.strategy}」自动重新编排",
         )
         self.plan_seq += 1
-        new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq)
+        old_raw = payload.get("plan")
+        old_v = _next_version(old_raw if isinstance(old_raw, dict) else None)
+        new_plan = orchestrate(
+            tasks, spec, ocfg, self.plan_seq,
+            version=old_v,
+            supersedes=_supersedes_of(old_raw if isinstance(old_raw, dict) else None),
+            config_fingerprint=_config_fingerprint(DecomposeConfig(), ocfg),
+        )
         for err in new_plan.errors:
             log.push("orchestrate", "warn", "契约校验：" + err)
         log.push("orchestrate", "info", f"动态新计划 {new_plan.plan_id}：{len(new_plan.batches)} 个批次")
+        log.push("plan", "info", f"版本冻结 v{new_plan.version}，取代 {new_plan.supersedes.get('plan_id') or '旧计划'} v{(new_plan.supersedes.get('version') or 0)}；旧版本不可变，可随时对比回滚")
+        _emit(
+            recorder,
+            "plan.version",
+            stage="replan",
+            actor="orchestrator",
+            data={"plan_id": new_plan.plan_id, "version": new_plan.version, "supersedes": new_plan.supersedes, "config_fingerprint": new_plan.config_fingerprint, "cause": "replan"},
+        )
 
-        old_raw = payload.get("plan")
         diff: List[str] = []
         if isinstance(old_raw, dict) and old_raw.get("batches"):
             old = _PlanShim(old_raw)
-            diff = diff_plans(old, new_plan)
+            diff = diff_plans(old, new_plan, done_ids)
             log.push("diff", "info", f"与失败前计划差异 {len(diff)} 条")
         _emit(
             recorder,
@@ -348,8 +418,12 @@ class _BlockedShim:
             self.task_id = str(raw)
 
 
-def diff_plans(old, new) -> List[str]:
-    """计划版本差异：策略、批次归属、阻塞变化、批次数。"""
+def diff_plans(old, new, done_ids=None) -> List[str]:
+    """计划版本差异：策略、批次归属、阻塞变化、批次数。
+
+    done_ids：已完成任务集合（动态重排时传入），差异文案会区分“已完成不再排期”与“转为阻塞”。
+    """
+    done = set(done_ids or [])
     out: List[str] = []
     if old.strategy != new.strategy:
         out.append(f"编排策略：{old.strategy} → {new.strategy}")
@@ -364,7 +438,10 @@ def diff_plans(old, new) -> List[str]:
     ow, nw = where(old), where(new)
     for tid in sorted(set(ow) | set(nw)):
         if tid in ow and tid not in nw:
-            out.append(f"{tid} 从第 {ow[tid]} 批移出（转为阻塞或已删除）")
+            if tid in done:
+                out.append(f"{tid} 已完成，不再排期")
+            else:
+                out.append(f"{tid} 从第 {ow[tid]} 批移出（转为阻塞或已删除）")
         elif tid not in ow and tid in nw:
             out.append(f"{tid} 新增到第 {nw[tid]} 批")
         elif ow[tid] != nw[tid]:
@@ -482,12 +559,37 @@ def simulate(tasks: List[Dict[str, Any]], plan: Dict[str, Any], fail_task_ids: O
     by_id = {t["task_id"]: t for t in tasks}
     events = []
     seq = 0
+    blocked: Dict[str, str] = {}  # 被阻塞任务 -> 等待中的失败源头
     for b in plan.get("batches") or []:
         for tid in b.get("task_ids") or []:
             t = by_id.get(tid)
             if not t:
                 continue
             meta = {"task_id": tid, "batch": b.get("batch_index"), "role": t.get("suggested_role") or "", "title": t.get("title") or ""}
+            # 失败传播：前置任务失败或已被阻塞 → 本任务不可能开工，产出 block 事件
+            culprit = next((d for d in (t.get("depends_on") or []) if d in fails or d in blocked), "")
+            if culprit:
+                blocked[tid] = culprit
+                seq += 1
+                events.append(
+                    {
+                        "seq": seq,
+                        "phase": "run",
+                        "event_type": "block",
+                        "task_id": tid,
+                        "message": f"{tid} {t['title']} 阻塞：等待 {culprit} 返工完成，本批不开始",
+                        "ts": "",
+                    }
+                )
+                _emit(
+                    recorder,
+                    "task.block",
+                    stage="execute",
+                    actor="executor",
+                    status="blocked",
+                    data={**meta, "waiting_on": culprit},
+                )
+                continue
             seq += 1
             events.append(
                 {

@@ -1,14 +1,17 @@
 @echo off
 chcp 65001 >nul
 cd /d %~dp0
-rem Demo mode: idea -> spec still uses the model (about 10s), but task
-rem decomposition uses the deterministic rule engine (<0.05s, always 39/43/64
-rem tasks) so the live demo never waits 20s or fails on a bad network.
+rem Demo mode: idea -> spec still uses the model (multi-agent discussion, about
+rem 1min), but task decomposition and real code execution use deterministic
+rem engines (decomposition <0.05s, execution instant) so the live demo never
+rem waits or fails on a bad network.
 set SE_WORKFLOW_RULE_DECOMPOSE=1
+set SE_WORKFLOW_RULE_EXECUTE=1
 echo ============================================
 echo   SE Workflow  -  DEMO MODE
-echo   Idea to spec : LLM  (about 10s)
-echo   Task decomp. : rule engine (instant)
+echo   Idea to spec   : LLM  (multi-agent, about 1min)
+echo   Task decomp.   : rule engine (instant)
+echo   Real execution : offline template (instant)
 echo   Open:  http://127.0.0.1:8000
 echo   Keep this window open while demoing.
 echo ============================================

@@ -1,0 +1,18 @@
+{
+  "key": "data-analysis",
+  "name": "数据分析",
+  "description": "轻流程：一轮讨论直接出规格（跳过二轮收敛），不开联调与评审任务，批次少、出计划快。",
+  "decompose": {
+    "granularity": "coarse",
+    "auto_test_task": false,
+    "auto_review_task": false,
+    "split_non_functional": false
+  },
+  "orchestrate": {
+    "strategy": "dependency_first",
+    "max_parallel": 3,
+    "per_role_wip_limit": 0
+  },
+  "stages": {"converge": false},
+  "gates": ["G1"]
+}

@@ -1,0 +1,19 @@
+{
+  "key": "web-app",
+  "name": "网页应用",
+  "description": "默认全流程：讨论→二轮收敛→规格→分解（含联调用例）→编排，评审任务可选。",
+  "default": true,
+  "decompose": {
+    "granularity": "medium",
+    "auto_test_task": true,
+    "auto_review_task": false,
+    "split_non_functional": true
+  },
+  "orchestrate": {
+    "strategy": "dependency_first",
+    "max_parallel": 3,
+    "per_role_wip_limit": 2
+  },
+  "stages": {"converge": true},
+  "gates": ["G1", "G3"]
+}

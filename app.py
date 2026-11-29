@@ -38,6 +38,7 @@ from config import (
     load_llm_config,
 )
 from pipeline import Pipeline, simulate
+from executor import execute as execute_plan
 from idea_to_spec import (
     apply_choice_selections,
     converge_discussion_llm,
@@ -48,7 +49,9 @@ from idea_to_spec import (
 from llm import LLMError
 from spec_parser import parse_spec
 import metrics
+import export
 from observability import RunRecorder, list_all_runs, list_runs, load_run, open_span, read_events
+from templates import get_template, list_templates, template_snapshot
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
@@ -60,6 +63,8 @@ _LLM_CFG = load_llm_config()
 # 演示开关：只让"任务分解"走规则，而"想法→规格"仍然可用模型。
 # 规则分解 <0.05s 且条数可复现（39/43/64），适合现场演示；模型分解约 20s。
 _RULE_DECOMPOSE = (os.environ.get("SE_WORKFLOW_RULE_DECOMPOSE") or "").strip().lower() in ("1", "true", "yes")
+# 真实执行开关：置 1 时执行引擎走离线模板模式（秒出、确定性），不调模型。
+_RULE_EXECUTE = (os.environ.get("SE_WORKFLOW_RULE_EXECUTE") or "").strip().lower() in ("1", "true", "yes")
 _PIPELINE = Pipeline(
     LLMConfig(api_key=_LLM_CFG.api_key, base_url=_LLM_CFG.base_url, model=_LLM_CFG.model, enabled=False)
     if _RULE_DECOMPOSE
@@ -176,6 +181,39 @@ def _attach_run(run_id):
         return None, rid
 
 
+def _run_artifacts(run_id: str) -> dict:
+    """读取一次运行的产物：最新版计划 + 任务清单（甘特双条 / DAG 热力的数据源）。
+
+    产物由 pipeline 落在 run 目录 artifacts/ 下；读不到就返回空 dict，
+    前端拿到空值时只画计划口径，不报错。
+    """
+    try:
+        meta = load_run(ROOT, run_id)
+    except FileNotFoundError:
+        return {}
+    art_dir = os.path.join(meta.get("dir") or "", "artifacts")
+    out: dict = {}
+    if os.path.isdir(art_dir):
+        plans = sorted(
+            (n for n in os.listdir(art_dir) if re.fullmatch(r"plan_v\d+\.json", n)),
+            key=lambda n: int(re.findall(r"\d+", n)[0]),
+        )
+        if plans:
+            out["plan_detail"] = _read_json_file(os.path.join(art_dir, plans[-1]))
+        tasks_path = os.path.join(art_dir, "tasks.json")
+        if os.path.isfile(tasks_path):
+            out["tasks_detail"] = _read_json_file(tasks_path)
+    return out
+
+
+def _read_json_file(path: str):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def _review_payload(run_id: str) -> dict:
     """把一次运行翻译成指标 + 偏差 + 归因 + 建议 + Markdown 报告。"""
     meta = load_run(ROOT, run_id)
@@ -195,16 +233,27 @@ def _review_payload(run_id: str) -> dict:
     return review
 
 
-def build_draft(idea: str, details: str = "", proposal: str = "", project_id=None) -> dict:
+def _template_merged_cfgs(body: dict):
+    """M4：按请求里的 template 键取模板，其 decompose/orchestrate 作为默认值打底，
+    请求里显式传的字段仍然覆盖（模板打底，人说了算）。返回 (模板, 分解配置, 编排配置)。"""
+    tpl = get_template(body.get("template"))
+    d_src = {**((tpl or {}).get("decompose") or {}), **(body.get("decompose") or {})}
+    o_src = {**((tpl or {}).get("orchestrate") or {}), **(body.get("orchestrate") or {})}
+    return tpl, _decompose_cfg(d_src), _orchestrate_cfg(o_src)
+
+
+def build_draft(idea: str, details: str = "", proposal: str = "", project_id=None, template: dict = None) -> dict:
     """想法 → 多体讨论 + 建设方案 + 多方评价 + 规格草稿。
 
     proposal 非空表示用户已选定方案，规格对齐该方案重新生成。
     模型优先（任意领域都能进），失败退回快速模板并说明原因。
     全程记录 trace（链路编号 + 每次模型调用的耗时/成败），并写入 Run Store（可回放、可复盘）。
+    template：M4 项目类型模板，stages.converge=false 会真的跳过第二轮收敛。
     """
     trace = _new_trace("idea_to_spec")
     started = time.time()
-    rec = _start_run(project_id, "idea-to-spec", {"model": _LLM_CFG.model if _LLM_CFG.available else "rule-template"}, (idea or "")[:40])
+    tpl_key = (template or {}).get("key") or ""
+    rec = _start_run(project_id, tpl_key or "idea-to-spec", {"model": _LLM_CFG.model if _LLM_CFG.available else "rule-template", "template_snapshot": template_snapshot(template)}, (idea or "")[:40])
     idea_stage = open_span(rec, "idea", "pm-agent", chars=len(idea)).begin()
     cfg = _LLM_CFG
     if cfg.available:
@@ -214,7 +263,8 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         try:
             draft = draft_from_idea_llm(idea, details, quick, proposal=proposal)
             draft["elapsed"] = round(time.time() - t0, 1)
-            _record_llm_call(trace, "讨论与规格生成", cfg.model, t0, True)
+            calls = (draft.get("debate_meta") or {}).get("independent_calls") or 1
+            _record_llm_call(trace, f"多体讨论+规格（{calls} 次独立调用）", cfg.model, t0, True)
         except ValueError:
             idea_stage.end(status="error", error="想法内容无效")
             _finish_run(rec, "failed")
@@ -239,13 +289,22 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         "artifact.produced",
         stage="idea",
         actor="pm-agent",
-        data={"kind": "discussion", "count": len(draft.get("proposals") or []), "quality": {"points": len(draft.get("discussion") or []), "proposals": len(draft.get("proposals") or [])}},
+        data={"kind": "discussion", "count": len(draft.get("proposals") or []), "quality": {"points": len(draft.get("discussion") or []), "proposals": len(draft.get("proposals") or []), "critiques": len(draft.get("critiques") or []), "independent_calls": (draft.get("debate_meta") or {}).get("independent_calls", 0)}},
     )
     emitted = _emit_trace_calls(rec, trace, 0, "idea")
 
     # 第二轮收敛（chatmanager 式）：互相回应 → 共识决策。LLM 主路径 + 规则兜底。
+    # 模板的 stages.converge=false 时跳过（轻流程：一轮讨论直接出规格）。
     conv_stage = open_span(rec, "converge", "pm-agent").begin()
-    if draft.get("discussion"):
+    stages_cfg = (template or {}).get("stages") or {}
+    if not stages_cfg.get("converge", True):
+        conv = {"rebuttals": [], "consensus": {"agreed": [], "diverged": [], "suggestion": []}, "converge_mode": "模板跳过收敛"}
+        _record_llm_call(trace, "模板跳过收敛", "rule-template", time.time(), True)
+        draft["rebuttals"] = []
+        draft["consensus"] = conv["consensus"]
+        draft["converge_mode"] = "模板跳过收敛"
+        draft["converge_skipped"] = True
+    elif draft.get("discussion"):
         t_conv = time.time()
         conv = None
         if cfg.available and draft.get("source") == "llm":
@@ -392,6 +451,8 @@ class Handler(BaseHTTPRequestHandler):
                         "strategies": [{"key": k, "label": v["label"], "desc": v["desc"]} for k, v in STRATEGIES.items()],
                     }
                 )
+            if path == "/api/templates":
+                return self._json({"ok": True, "templates": list_templates()})
             if path == "/api/examples":
                 return self._json({"examples": list_samples()})
             if path == "/api/projects":
@@ -407,6 +468,32 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "文件不存在"}, 404)
                 with open(fp, "r", encoding="utf-8") as f:
                     return self._json({"ok": True, "name": name, "content": f.read()})
+            if path == "/api/build-file":
+                """托管真实执行产出的构建文件：raw 读取（预览/查看两用）。"""
+                raw_pid = (query.get("id") or [""])[0].strip()
+                build_id = (query.get("build_id") or [""])[0].strip()
+                if raw_pid:
+                    build_dir = os.path.join(_project_dir(_project_id(raw_pid)), "build")
+                elif re.fullmatch(r"[0-9a-f]{10}", build_id):
+                    build_dir = os.path.join(PROJECTS, "_exec", build_id)
+                else:
+                    return self._json({"ok": False, "error": "缺少有效的项目或构建编号"}, 400)
+                rel = (query.get("name") or [""])[0].strip()
+                base = os.path.realpath(build_dir)
+                fp = os.path.realpath(os.path.join(base, rel))
+                if fp != base and not fp.startswith(base + os.sep):
+                    return self._json({"ok": False, "error": "非法路径"}, 400)
+                if not os.path.isfile(fp):
+                    return self._json({"ok": False, "error": "文件不存在"}, 404)
+                mime = {
+                    ".html": "text/html; charset=utf-8",
+                    ".js": "text/javascript; charset=utf-8",
+                    ".css": "text/css; charset=utf-8",
+                    ".json": "application/json; charset=utf-8",
+                    ".py": "text/plain; charset=utf-8",
+                }.get(os.path.splitext(fp)[1].lower(), "text/plain; charset=utf-8")
+                with open(fp, "rb") as f:
+                    return self._send(200, f.read(), mime)
             if path == "/api/example":
                 name = (query.get("file") or [""])[0]
                 fp = os.path.join(EXAMPLES, os.path.basename(name))
@@ -434,6 +521,7 @@ class Handler(BaseHTTPRequestHandler):
                 events = read_events(ROOT, run_id)
                 review["ok"] = True
                 review["events"] = events[-300:]
+                review.update(_run_artifacts(run_id))
                 return self._json(review)
             if path == "/api/review":
                 run_id = (query.get("id") or [""])[0].strip()
@@ -544,14 +632,17 @@ class Handler(BaseHTTPRequestHandler):
                     if blocking:
                         questions = "；".join(q["question"] for q in blocking)
                         return self._json({"ok": False, "error": "规格还缺少必要内容：" + questions, "questions": blocking}, 400)
-                dcfg = _decompose_cfg(body.get("decompose") or {})
-                ocfg = _orchestrate_cfg(body.get("orchestrate") or {})
+                tpl, dcfg, ocfg = _template_merged_cfgs(body)
                 trace = _new_trace("decompose_orchestrate")
                 started = time.time()
                 rec = _start_run(
                     body.get("project_id"),
-                    str(body.get("template") or "web-app"),
-                    {"decompose": dcfg.to_dict(), "orchestrate": ocfg.to_dict()},
+                    (tpl or {}).get("key") or str(body.get("template") or "web-app"),
+                    {
+                        "decompose": dcfg.to_dict(),
+                        "orchestrate": ocfg.to_dict(),
+                        "template_snapshot": template_snapshot(tpl),
+                    },
                     "",
                 )
                 with _LOCK:
@@ -572,7 +663,7 @@ class Handler(BaseHTTPRequestHandler):
                 details = str(body.get("details") or "")
                 proposal = str(body.get("proposal") or "")
                 try:
-                    draft = build_draft(idea, details, proposal=proposal, project_id=body.get("project_id"))
+                    draft = build_draft(idea, details, proposal=proposal, project_id=body.get("project_id"), template=get_template(body.get("template")))
                     draft["preview"] = parse_spec(draft["draft_markdown"]).to_dict()
                     return self._json(draft)
                 except ValueError as exc:
@@ -610,6 +701,57 @@ class Handler(BaseHTTPRequestHandler):
                     result["run_id"] = run_id
                 return self._json(result)
 
+            if path == "/api/execute":
+                """真实执行：按计划逐任务生成代码文件并落盘，产出可运行项目。"""
+                tasks = body.get("tasks") or []
+                plan = body.get("plan") or {}
+                if not tasks or not plan:
+                    return self._json({"ok": False, "error": "缺少任务或计划，请先生成编排计划"}, 400)
+                spec_text = _spec_text_of(body)
+                rec, run_id = _attach_run(body.get("run_id"))
+                client = None
+                if _LLM_CFG.available and not _RULE_EXECUTE:
+                    try:
+                        from llm import DeepSeekClient
+                        client = DeepSeekClient(_LLM_CFG)
+                    except LLMError:
+                        client = None
+                pid = ""
+                raw_pid = str(body.get("project_id") or "").strip()
+                if raw_pid:
+                    try:
+                        pid = _project_id(raw_pid)
+                    except ValueError:
+                        return self._json({"ok": False, "error": "项目编号无效"}, 400)
+                if pid:
+                    out_dir = os.path.join(_project_dir(pid), "build")
+                else:
+                    out_dir = os.path.join(PROJECTS, "_exec", uuid.uuid4().hex[:10])
+                if rec is None:
+                    rec = _start_run(pid or None, "execute", {}, "真实执行")
+                    if rec is not None:
+                        run_id = rec.run_id
+                trace = _new_trace("execute")
+                started = time.time()
+                stage = open_span(rec, "execute", "real-executor").begin()
+                result = execute_plan(
+                    tasks, plan, spec_text, out_dir,
+                    client=client, recorder=rec,
+                    done_ids=body.get("done_task_ids") or [],
+                    max_tasks=_int_or_zero(body.get("max_tasks")),
+                )
+                stage.end(tasks=len(tasks), failed=len(result["failed_task_ids"]))
+                _finish_trace(trace, started)
+                trace["llm_calls"] = [{"name": f"真实执行·{result['mode']}", "model": _LLM_CFG.model if client else "离线模板", "duration_ms": trace["duration_ms"], "ok": result["ok"]}]
+                result["trace"] = trace
+                result["project_id"] = pid
+                if not pid:
+                    result["build_id"] = os.path.basename(out_dir)
+                if rec is not None:
+                    _finish_run(rec, "ok" if result["ok"] else "failed")
+                    result["run_id"] = run_id
+                return self._json(result)
+
             if path == "/api/replan":
                 ocfg = _orchestrate_cfg(body.get("orchestrate") or {})
                 rec, run_id = _attach_run(body.get("run_id"))
@@ -638,6 +780,14 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("finish"):
                     _finish_run(rec, "ok")
                 return self._json({"ok": True, "seq": ev.get("seq"), "run_id": run_id})
+
+            if path == "/api/export":
+                # 计划导出：Markdown WBS + Mermaid 流程图（可直接贴进文档/PR/答辩材料）
+                tasks = body.get("tasks")
+                if not isinstance(tasks, list) or not tasks:
+                    return self._json({"ok": False, "error": "没有可导出的任务"}, 400)
+                data = export.export_all(body.get("spec") or {}, tasks, body.get("plan") or {})
+                return self._json({"ok": True, **data})
 
             if path == "/api/project/workflow":
                 pid = _project_id(body.get("project_id"))
@@ -675,6 +825,7 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(fp):
             return self._json({"ok": False, "error": "文件不存在"}, 404)
         with open(fp, "rb") as f:
+            # _send 自带 Cache-Control: no-store，页面迭代后刷新即生效
             self._send(200, f.read(), ctype)
 
 
@@ -691,6 +842,28 @@ def _project_id(value) -> str:
 
 def _project_dir(pid: str) -> str:
     return os.path.join(PROJECTS, _project_id(pid))
+
+
+def _int_or_zero(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _spec_text_of(body: dict) -> str:
+    """执行引擎用的规格摘要：优先取前端传来的原文；否则由规格 dict 拼最小摘要。"""
+    text = str(body.get("spec_text") or "").strip()
+    if text:
+        return text
+    spec = body.get("spec") or {}
+    parts = []
+    if spec.get("product"):
+        parts.append(f"# {spec['product']}")
+    for r in spec.get("requirements") or []:
+        if isinstance(r, dict):
+            parts.append(f"- [{r.get('req_id') or ''}] {r.get('text') or ''}")
+    return "\n".join(parts)
 
 
 def _write_json(path: str, data: dict) -> None:

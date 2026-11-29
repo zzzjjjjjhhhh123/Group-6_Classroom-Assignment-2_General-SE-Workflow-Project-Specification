@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 
@@ -215,6 +216,10 @@ class ExecutionPlan:
     generated_at: str = ""
     valid: bool = True
     errors: List[str] = field(default_factory=list)
+    # 不可变版本快照：确认即冻结；重排生成新版本号并指向被取代版本，防止执行中途配置漂移
+    version: int = 1
+    supersedes: Dict[str, Any] = field(default_factory=dict)
+    config_fingerprint: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -230,6 +235,9 @@ class ExecutionPlan:
             "generated_at": self.generated_at,
             "valid": self.valid,
             "errors": list(self.errors),
+            "version": self.version,
+            "supersedes": dict(self.supersedes),
+            "config_fingerprint": self.config_fingerprint,
         }
 
 
@@ -361,4 +369,74 @@ def check_coverage(tasks: List[Task], spec: DesignSpec) -> Dict[str, Any]:
         "missing_deliverables": no_deliverable,
         "missing_criteria": no_criteria,
         "pending_tasks": pending,
+    }
+
+
+def _kw_tokens(text: str) -> set:
+    """提取可比对的关键词：连续英文/数字段或连续中文段（≥2 字）。"""
+    segs = re.findall(r"[A-Za-z0-9]{2,}|[\u4e00-\u9fff]{2,}", text or "")
+    return {s.lower() for s in segs if len(s) >= 2}
+
+
+def validate_coverage_gate(tasks: List["Task"], spec: "DesignSpec") -> Dict[str, Any]:
+    """覆盖分级校验（借鉴对齐组 V2.0 的 Error/Warning/Info 诊断思想）。
+
+    把 check_coverage 的数字升级成可判定的诊断清单：
+    - Error：需求条目完全未被任何任务映射（执行计划存在覆盖缺口）；
+    - Warning：仅由待确认任务支撑、疑似重复、缺交付物/验收标准、验收条件无任务认领。
+
+    与对齐组"Error 硬拦截启动"的差异：本工程的口径是 fail-visible——计划照常生成，
+    但 ok=False 且 issues 随 /api/run 返回并在前端红条呈现，缺口不允许悄悄溜过去；
+    "没有出处却看起来已确认"的任务由 normalize_task_status 硬降级为 pending 拦截。
+    """
+    cov = check_coverage(tasks, spec)
+    issues: List[Dict[str, Any]] = []
+    req_text = {r.req_id: r.text for r in spec.requirements}
+
+    def _brief(rid: str) -> str:
+        txt = (req_text.get(rid) or "").strip()
+        return (txt[:18] + "…") if len(txt) > 18 else (txt or rid)
+
+    for rid in cov["missing_requirements"]:
+        issues.append({
+            "level": "error",
+            "code": "coverage.missing",
+            "message": f"{rid}「{_brief(rid)}」未映射到任何任务，执行计划存在覆盖缺口",
+        })
+    for rid in cov["pending_only_requirements"]:
+        issues.append({
+            "level": "warning",
+            "code": "coverage.pending_only",
+            "message": f"{rid}「{_brief(rid)}」仅由待确认任务支撑，确认后才会进入执行",
+        })
+    for dup in cov["duplicate_tasks"]:
+        issues.append({"level": "warning", "code": "quality.duplicate", "message": f"疑似重复任务：{dup}"})
+    for tid in cov["missing_deliverables"]:
+        issues.append({"level": "warning", "code": "quality.deliverable", "message": f"{tid} 缺少交付物，已降级为待确认"})
+    for tid in cov["missing_criteria"]:
+        issues.append({"level": "warning", "code": "quality.criteria", "message": f"{tid} 缺少验收标准，已降级为待确认"})
+
+    # 整体验收条件（规格「验收条件」章节）认领检查：任一关键词被某任务提及即视为认领
+    task_blob = " ".join(
+        " ".join([t.title or "", t.deliverable or "", " ".join(t.acceptance_criteria or [])]) for t in tasks
+    ).lower()
+    for ac in spec.acceptance:
+        kws = _kw_tokens(ac)
+        if kws and not any(k in task_blob for k in kws):
+            brief = ac if len(ac) <= 24 else ac[:24] + "…"
+            issues.append({
+                "level": "warning",
+                "code": "coverage.acceptance",
+                "message": f"整体验收条件「{brief}」没有任务认领，演示时可能无法逐条核验",
+            })
+
+    errors = [i for i in issues if i["level"] == "error"]
+    warnings = [i for i in issues if i["level"] == "warning"]
+    return {
+        "ok": not errors,
+        "issues": issues,
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "coverage_ratio": cov["coverage_ratio"],
+        "executable_coverage_ratio": cov["executable_coverage_ratio"],
     }

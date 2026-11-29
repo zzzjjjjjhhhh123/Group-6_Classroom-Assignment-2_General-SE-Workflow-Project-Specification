@@ -76,6 +76,39 @@ class TestDynamicReplan(unittest.TestCase):
         self.assertIn("fail", kinds)
         self.assertNotIn(victim, [e["task_id"] for e in sim["events"] if e["event_type"] == "done"])
 
+    def test_failure_propagates_as_blocked_downstream(self):
+        """失败必须传导：下游任务不能标完成，只能阻塞，且注明在等谁。"""
+        victim = self._first_batch_task()
+        sim = simulate(self.r["tasks"], self.r["plan"], [victim])
+        by_id = {t["task_id"]: t for t in self.r["tasks"]}
+        dependents = {t["task_id"] for t in self.r["tasks"] if victim in (t.get("depends_on") or [])}
+        done = {e["task_id"] for e in sim["events"] if e["event_type"] == "done"}
+        blocked = {e["task_id"]: e for e in sim["events"] if e["event_type"] == "block"}
+        self.assertTrue(blocked, "失败后应产出 block 事件")
+        for tid in dependents:
+            self.assertNotIn(tid, done, f"下游 {tid} 不能在前置失败时标完成")
+            self.assertIn(tid, blocked, f"下游 {tid} 应被标记阻塞")
+        self.assertTrue(any(by_id[tid].get("depends_on") for tid in blocked))
+        self.assertNotIn(victim, [e["task_id"] for e in sim["events"] if e["event_type"] == "start" and e is blocked.get(victim)])
+
+    def test_replan_after_propagated_failure_changes_plan(self):
+        """真实失败集（含阻塞）重排后，剩余任务批次应变化，而不是“计划一致”。"""
+        victim = self._first_batch_task()
+        sim = simulate(self.r["tasks"], self.r["plan"], [victim])
+        done_ids = [e["task_id"] for e in sim["events"] if e["event_type"] == "done"]
+        res = self.p.dynamic_replan(
+            {
+                "spec": self.r["spec"], "tasks": self.r["tasks"], "plan": self.r["plan"],
+                "failed_task_ids": [victim], "done_task_ids": done_ids,
+            },
+            OrchestrateConfig(),
+        )
+        self.assertTrue(res["ok"], res.get("error"))
+        oldwhere = {tid: b["batch_index"] for b in self.r["plan"]["batches"] for tid in b["task_ids"]}
+        newwhere = {tid: b["batch_index"] for b in res["plan"]["batches"] for tid in b["task_ids"]}
+        changed = [t for t in newwhere if oldwhere.get(t) != newwhere[t]]
+        self.assertTrue(changed, f"重排后应有任务批次变化，实际无：{res['plan_diff']}")
+
     def test_dynamic_replan_reworks_failed_and_skips_done(self):
         victim = self._first_batch_task()
         done_ids = [t["task_id"] for t in self.r["tasks"] if t["task_id"] != victim][:3]

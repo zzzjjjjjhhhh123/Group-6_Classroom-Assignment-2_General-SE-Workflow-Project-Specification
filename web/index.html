@@ -81,7 +81,9 @@
   .hint{font-size:11.5px; color:var(--muted); line-height:1.6}
 
   /* ---------- content ---------- */
-  .content{display:grid; grid-template-rows:auto 1fr auto; min-width:0; min-height:0}
+  .content{display:flex; flex-direction:column; min-width:0; min-height:0}
+  .workflow-main{display:flex;flex-direction:column;flex:1 1 0;min-width:0;min-height:0}
+  .workflow-main > .workflow-config, .workflow-main > .trace-bar, .workflow-main > .tabs, .content > .logbar{flex:none}
   .tabs{display:flex; gap:2px; padding:8px 20px 0; background:var(--panel); border-bottom:1px solid var(--line)}
   .tab{
     padding:8px 16px; font-size:13px; cursor:pointer; color:var(--muted);
@@ -89,7 +91,7 @@
   }
   .tab.on{color:var(--accent); border-bottom-color:var(--accent); font-weight:600}
   .tab .n{font-size:11px; color:var(--muted); margin-left:5px}
-  .panes{overflow:auto; padding:18px 20px; min-height:0}
+  .panes{overflow:auto; padding:18px 20px; min-height:0; flex:1 1 0}
   .pane{display:none}
   .pane.on{display:block}
 
@@ -138,8 +140,15 @@
   .dagwrap{overflow:auto; border:1px solid var(--line); border-radius:var(--radius); background:#fff}
   svg.dag{display:block}
   .node{cursor:pointer}
+  .row{cursor:pointer}
+  .row:hover text{fill:#0f766e}
   .node rect{transition:.15s}
   .node:hover rect{filter:brightness(.96)}
+  svg.dag .edge{transition:opacity .15s}
+  svg.dag.focusing .edge{opacity:.05}
+  svg.dag.focusing .edge.hl{opacity:.95}
+  svg.dag.focusing .node{opacity:.18}
+  svg.dag.focusing .node.hl{opacity:1}
   .impact-direct td{background:#e8f7f4 !important}
   .impact-direct td:first-child{box-shadow:inset 3px 0 #0f766e}
   .impact-downstream td{background:#f2edff !important}
@@ -244,11 +253,16 @@
   aside .chip:hover{border-color:#8294eb; color:#fff}
   aside .chip.on{background:#293963; border-color:#687ddc; color:#e8ecff}
   aside .history{font-size:10.5px; color:#b6c0d1; padding:11px 12px; border:1px solid #2d3a51; border-radius:11px; background:rgba(9,17,31,.26)}
-  .content{background:var(--bg); grid-template-rows:auto auto minmax(0,1fr) auto}
-  .workflow-config{display:flex;align-items:center;gap:18px;padding:12px 24px;border-bottom:1px solid #e5e9f1;background:#fff}
-  .workflow-config-title{flex:none;min-width:112px}
-  .workflow-config-title b{display:block;color:#34415b;font-size:11.5px}
-  .workflow-config-title span{display:block;margin-top:2px;color:#929bad;font-size:9px;white-space:nowrap}
+  .content{background:var(--bg)}
+  .workflow-config{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:8px 24px;border-bottom:1px solid #e5e9f1;background:#fff}
+  .wf-bar{display:flex;align-items:center;gap:12px;min-width:0}
+  .wf-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid #e3e8f0;background:#fafbfe;color:#34415b;font-size:11px;padding:4px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;flex:none}
+  .wf-toggle:hover{border-color:#b9c4dd;background:#f2f5fb}
+  .wf-caret{color:#7b879b;font-size:9px;transition:transform .15s}
+  .workflow-config.open .wf-caret{transform:rotate(90deg)}
+  .wf-summary{flex:1;min-width:0;color:#929bad;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wf-replan-mini{white-space:nowrap;height:28px;font-size:10.5px;padding:0 12px;flex:none}
+  .wf-body{padding-top:10px}
   .workflow-config-grid{display:grid;grid-template-columns:repeat(4,minmax(104px,1fr));gap:10px 14px;flex:1;min-width:0}
   .workflow-config-field{display:flex;align-items:center;gap:8px;min-width:0}
   .workflow-config-field label{flex:none;color:#7b879b;font-size:10px;white-space:nowrap}
@@ -299,6 +313,8 @@
   .stat b{font-size:21px; letter-spacing:-.3px; color:#24324d}
   .stat span{color:#8490a4; font-size:10px}
   .banner{padding:11px 14px; border:1px solid transparent; border-radius:11px; font-size:11.5px}
+  .gate-list{margin:6px 0 0; padding-left:18px}
+  .gate-list li{margin-top:2px; line-height:1.5}
   .banner.info{background:#f0f3ff;border-color:#e3e9ff;color:#445bb5}
   .banner.warn{background:#fff8e9;border-color:#f8ebca;color:#9b6817}
   .banner.err{background:#fff1f1;border-color:#f6dddd;color:#aa3944}
@@ -346,6 +362,8 @@
   .spec-entry-title b{font-size:12px;color:#33415c}
   .spec-entry-title span,.spec-entry-foot .hint{color:#8792a6;font-size:9.5px}
   .spec-entry .chips{justify-content:flex-end}
+  .tpl-bar{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .tpl-bar .tpl-label{font-size:10.5px;color:#7a869f;white-space:nowrap}
   .spec-entry .chip{padding:4px 9px;border-color:#e3e8f2;background:#f8f9fc;color:#65728a;font-size:9.5px}
   .spec-entry .chip:hover,.spec-entry .chip.on{border-color:#cbd5fa;background:#f0f3ff;color:#4c63d0}
   .spec-entry textarea{display:block;width:100%;min-height:88px;height:88px;margin:12px 0 9px;resize:vertical;padding:10px 12px;border:1px solid #e2e7f0;border-radius:10px;background:#fbfcfe;color:#34415b;font:11px/1.6 var(--mono)}
@@ -380,6 +398,20 @@
   .runs-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
   .runs-toolbar select{flex:1;min-width:240px;padding:7px 9px;border:1px solid #d9e0ec;border-radius:8px;background:#fff;font-size:11.5px;color:#2b3f66}
   .runs-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:10px 0}
+  .exec-output{border:1px solid #dfe6f2;border-radius:10px;background:#fbfcff;padding:10px 14px;margin:10px 0}
+  .exec-output .exec-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+  .exec-output .exec-head b{color:#2b3f66}
+  .exec-output .tt{background:#e8f0fd;border-radius:6px;padding:2px 7px;font-size:10.5px;color:#4a5780;white-space:nowrap}
+  .exec-output .tt.bad{background:#fdecec;color:#a33d3d}
+  .exec-output .tt.ok{background:#e9f7ee;color:#2e7d4f}
+  .exec-files{display:flex;flex-direction:column;gap:4px}
+  .exec-file{display:flex;align-items:center;gap:8px;font-size:12px;color:#34415b;padding:3px 6px;border-radius:6px}
+  .exec-file:hover{background:#f1f5fd}
+  .exec-file.entry{background:#f2f6ff;font-weight:600}
+  .exec-file-name{flex:1;font-family:var(--font-mono,monospace);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .exec-file button{font-size:10.5px;padding:2px 9px;border-radius:6px;border:1px solid #cdd7ea;background:#fff;color:#3c4f74;cursor:pointer}
+  .exec-file button:hover{border-color:#7d93e0;color:#3b5bdb}
+  .exec-file button.accent{background:#3b5bdb;border-color:#3b5bdb;color:#fff}
   .metric{padding:9px 11px;border:1px solid #e2e7f0;border-radius:10px;background:#fbfcfe}
   .metric span{display:block;font-size:10.5px;color:#7a869f}
   .metric b{display:block;margin-top:3px;font-size:12.5px;color:#2b3f66;font-weight:500;line-height:1.5}
@@ -387,6 +419,21 @@
   .metric.bad b{color:#a33d3d}
   .metric.wide{grid-column:1/-1}
   .runs-report{white-space:pre-wrap;font-size:11.5px;line-height:1.65;background:#fbfcfe;border:1px solid #e2e7f0;border-radius:10px;padding:12px 14px;max-height:560px;overflow:auto;color:#2b3f66;font-family:var(--font-mono,ui-monospace,monospace)}
+  .runs-viz{display:grid;gap:12px;margin:10px 0}
+  .dyn-strip{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:11.5px;color:#42506b;background:#f8fafc;border:1px solid #e6ebf3;border-radius:8px;padding:7px 10px;margin:0 0 10px;line-height:1.6}
+  .dyn-strip b{color:#2b3f66}
+  .dyn-strip.off{color:#7a869f;background:#fbfcfe;border-style:dashed}
+  .mini-btn{padding:3px 9px;border:1px solid #d9e0ec;border-radius:7px;background:#fff;font-size:11px;color:#2b3f66;cursor:pointer}
+  .mini-btn:hover{background:#f2f6fd;border-color:#b9c8e0}
+  .viz-card{border:1px solid #e2e7f0;border-radius:10px;background:#fff;padding:10px 12px}
+  .viz-card h5{margin:0 0 4px;font-size:12.5px;color:#2b3f66}
+  .viz-card h5 .sub{font-weight:400;color:#7a869f;font-size:11px;margin-left:6px}
+  .viz-hint{font-size:11px;color:#7a869f;margin:6px 0 2px}
+  .viz-scroll{overflow:auto}
+  svg.wf,svg.gantt{display:block}
+  .heat-legend{display:flex;align-items:center;gap:8px;font-size:11px;color:#7a869f;margin-top:6px}
+  .heat-legend .bar{width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,#f1f5f9,#fcd34d,#dc2626)}
+  .heat-select{padding:4px 8px;border:1px solid #d9e0ec;border-radius:8px;background:#fff;font-size:11.5px;color:#2b3f66}
   .disc-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
   .disc-sec-title{color:#34415b;font-size:11px;font-weight:700}
   .disc-sec-note{color:#8d93a0;font-size:10px}
@@ -483,10 +530,9 @@
     header{height:auto;min-height:62px;flex-wrap:wrap;padding:12px 16px}
     .brand span{display:none}.steps{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
     main{grid-template-columns:1fr;min-height:calc(100vh - 62px)}
-    .content{min-height:70vh;grid-template-rows:auto auto minmax(0,1fr) auto}
-    .workflow-config{align-items:stretch;flex-direction:column;gap:10px;padding:12px}
-    .workflow-config-title{display:flex;align-items:baseline;gap:9px}
-    .workflow-config-title span{margin-top:0}
+    .content{min-height:70vh}
+    .workflow-config{align-items:stretch;flex-direction:column;gap:0;padding:10px}
+    .wf-bar{flex-wrap:wrap}
     .workflow-config-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
     .workflow-config-field{align-items:flex-start;flex-direction:column;gap:4px}
     .workflow-config-field select,.workflow-config-field input{height:34px}
@@ -512,10 +558,10 @@
   .brand b{font-size:16px}.brand span{font-size:13px}
   .steps{gap:8px}.step{font-size:12.5px;padding:7px 12px}.step i{width:20px;height:20px;font-size:11px}
   .badge-llm{font-size:11.5px;padding:6px 11px}
-  .workflow-config{gap:20px;padding:15px 28px}
-  .workflow-config-title{min-width:138px}
-  .workflow-config-title b{font-size:13px}
-  .workflow-config-title span{font-size:11px;line-height:1.45}
+  .workflow-config{gap:0;padding:9px 28px}
+  .wf-toggle{font-size:12px;padding:5px 11px}
+  .wf-summary{font-size:11.5px}
+  .wf-replan-mini{height:30px;font-size:11.5px}
   .workflow-config-grid{gap:13px}
   .workflow-config-field{gap:9px}
   .workflow-config-field label{font-size:11.5px}
@@ -579,9 +625,7 @@
   .ev{grid-template-columns:64px 82px minmax(0,1fr);gap:10px}
   button{font-size:12px}
   @media(max-width:1120px){
-    .workflow-config{align-items:flex-start;flex-wrap:wrap}
-    .workflow-config-title{width:100%;display:flex;align-items:baseline;gap:10px}
-    .workflow-config-title span{margin-top:0}
+    .wf-bar{flex-wrap:wrap}
     .workflow-config-grid{flex:1 1 100%}
     .workflow-config-action{width:100%;justify-content:space-between}
   }
@@ -618,10 +662,9 @@
   .brand b{font-size:18px}.brand span{font-size:14px}
   .steps{gap:10px}.step{font-size:14px;padding:8px 13px}.step i{width:22px;height:22px;font-size:12px}
   .badge-llm{font-size:13px;padding:7px 12px}
-  .workflow-config{gap:22px;padding:17px 30px}
-  .workflow-config-title{min-width:150px}
-  .workflow-config-title b{font-size:15px}
-  .workflow-config-title span{font-size:12.5px}
+  .workflow-config{gap:0;padding:10px 30px}
+  .wf-toggle{font-size:12.5px}
+  .wf-summary{font-size:12px}
   .workflow-config-grid{gap:15px}
   .workflow-config-field{gap:10px}
   .workflow-config-field label{font-size:13px}
@@ -767,8 +810,7 @@
   .project-item:hover{background:#e8eaf0;border-color:transparent}.project-item.on{background:#e1e4eb;border-color:transparent;color:#293247}
   .sidebar-empty{padding:7px 10px;color:#999fac;font-size:11px;line-height:1.5}
   .sidebar-footer{margin-top:auto;padding:12px 8px 2px;border-top:1px solid #dfe2e8;color:#9399a5;font-size:10.5px}
-  .content:has(#pane-workspace.on){grid-template-rows:minmax(0,1fr) auto}
-  .content:has(#pane-workspace.on)>.workflow-config,.content:has(#pane-workspace.on)>.tabs{display:none}
+  .workflow-main:has(#pane-workspace.on)>.workflow-config{display:none}
   .content:has(#pane-workspace.on) .panes{padding:18px 22px}
   .content:has(#pane-workspace.on) #pane-workspace{min-height:100%}
   .workspace{display:block;min-height:0;max-width:none;margin:0}
@@ -781,7 +823,6 @@
   .workspace-files .file-add{margin-top:7px}
   .workspace-files .workspace-note{display:none}
   .workspace-chat{min-height:250px}
-  .tab[data-pane="workspace"]{display:none}
   @media(max-width:1050px){main{grid-template-columns:230px minmax(0,1fr)}}
   @media(max-width:760px){
     main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -792,6 +833,202 @@
     .content:has(#pane-workspace.on) .panes{padding:10px}
     .workspace-main{min-height:calc(100vh - 280px)}
     .workspace-files{padding:10px}.workspace-project-head{padding:12px 14px}
+  }
+
+  /* ==================== 编排页 v2：少卡片、强主次、可折叠 ==================== */
+  #pane-plan{max-width:1560px;margin:0 auto}
+  .plan-hero{padding:12px 18px 12px;margin-bottom:14px}
+  .hero-row{display:flex;align-items:center;gap:18px}
+  .hero-id{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}
+  .hero-eyebrow{font-size:10px;letter-spacing:1.1px;color:#98a1b0;text-transform:uppercase}
+  .hero-title{font-size:14px;font-weight:650;font-family:var(--mono);letter-spacing:.2px}
+  .ver-badge{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:20px;font-size:10px;font-weight:600;
+    background:#eef3ff;color:#2b57c9;font-family:var(--sans);vertical-align:1px;cursor:help}
+  .ver-line b{color:#2b57c9}
+  .hero-meta{font-size:11.5px;color:var(--muted)}
+  .hero-actions{margin-left:auto;display:flex;gap:8px;flex-shrink:0;align-items:center}
+  .hero-actions button{height:28px;padding:0 12px;font-size:12px;border-radius:8px}
+  .kpi-row{display:flex;flex-wrap:wrap;align-items:stretch;margin-top:11px;border-top:1px solid var(--line);padding-top:11px}
+  .kpi{padding:0 20px;border-left:1px solid var(--line);min-width:92px}
+  .kpi:first-child{padding-left:0;border-left:0}
+  .kpi b{display:block;font-size:18px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+  .kpi span{font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .kpi.accent b{color:var(--accent)}
+  .kpi.warn b{color:var(--warn)}
+  .kpi.danger b{color:var(--danger)}
+
+  .plan-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+  @media(min-width:1440px){ .plan-grid{grid-template-columns:minmax(0,1fr) 350px} }
+  .plan-side{min-width:0}
+  .side-sec{padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .side-sec:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+  .side-sec .fold:first-child{margin-top:0}
+  /* 导出下拉 */
+  .menu{position:relative}
+  .menu summary{list-style:none;display:inline-flex;align-items:center;height:28px;padding:0 12px;font-size:12px;border-radius:8px;
+    background:#fff;border:1px solid var(--line);color:#3d4a61;cursor:pointer;user-select:none}
+  .menu summary::-webkit-details-marker{display:none}
+  .menu summary:hover{background:#f4f6fb;color:var(--ink)}
+  .menu summary i{font-style:normal;color:#9aa3b2;font-size:10px}
+  .menu-pop{position:absolute;right:0;top:32px;background:#fff;border:1px solid var(--line);border-radius:10px;
+    box-shadow:0 8px 24px rgba(16,24,40,.12);padding:5px;min-width:150px;z-index:30}
+  .menu-pop button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;
+    font-size:12px;color:#3d4a61;border-radius:7px;cursor:pointer}
+  .menu-pop button:hover{background:#eef3ff;color:var(--accent)}
+  /* 覆盖校验折叠条 */
+  .gate-strip{margin-bottom:12px;background:#fffdf4;border:1px solid #f2e6c8;border-radius:10px;font-size:11.5px;color:#8a6415}
+  .gate-strip.err{background:#fff6f5;border-color:#f3d9d6;color:#a23c34}
+  .gate-strip summary{list-style:none;display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;user-select:none;font-weight:550}
+  .gate-strip summary::-webkit-details-marker{display:none}
+  .gate-strip summary i{font-style:normal;margin-left:auto;font-size:10px;color:#b3a780}
+  .gate-strip[open] summary i{transform:rotate(90deg)}
+  .gate-body{padding:2px 14px 10px;border-top:1px dashed rgba(0,0,0,.06)}
+  .gate-list{margin:7px 0 0;padding:0 0 0 2px;list-style:none;display:grid;gap:4px}
+  .gate-list li{line-height:1.55}
+  .gate-list li b{font-weight:650;margin-right:5px}
+  .plan-card{padding:14px 16px 12px;margin:0}
+  .plan-card-head{display:flex;align-items:center;gap:9px;margin-bottom:11px;flex-wrap:wrap}
+  .plan-card-head h4{margin:0;font-size:12.5px;font-weight:650;letter-spacing:.2px;color:#2b3f66}
+  .plan-card-head .sub{font-size:11px;color:var(--muted);font-weight:400}
+  .plan-tools{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .seg{display:inline-flex;background:#f4f6f9;border:1px solid var(--line);border-radius:8px;padding:2px;gap:1px}
+  .seg button{height:23px;padding:0 9px;border:0;background:transparent;border-radius:6px;font-size:11.5px;color:#6b7688;font-weight:400;line-height:1}
+  .seg button:hover{background:#eaeef5;color:#3d4a61}
+  .seg button.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.1)}
+  .seg + .seg{margin-left:0}
+  .plan-tools select{height:28px;min-width:0;font-size:11.5px;border-radius:8px;padding:4px 6px}
+
+  /* 批次条 */
+  .batch-item{display:grid;grid-template-columns:30px 1fr;gap:9px;padding:8px 0;border-bottom:1px dashed #eef1f6}
+  .batch-item:last-child{border-bottom:0;padding-bottom:0}
+  .batch-no{font-family:var(--mono);font-size:10.5px;color:#a4acba;padding-top:4px;text-align:right;font-variant-numeric:tabular-nums}
+  .batch-chips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+  .bchip{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2.5px 7px;border-radius:6px;
+    background:#f6f8fb;color:#3d4a61;border:1px solid transparent;cursor:pointer;white-space:nowrap;line-height:1.5}
+  .bchip:hover{background:#eef3ff;border-color:#d3dffa}
+  .bchip i{width:5px;height:5px;border-radius:50%;background:#bcc4d1;flex:0 0 5px}
+  .bchip.crit{background:#fbfbfc;color:#a63a33;box-shadow:inset 2px 0 0 #d88a83}
+  .bchip.crit:hover{background:#fdf3f2;border-color:#eed3d0}
+  .bchip.ok{background:#fbfbfc;color:#2a6b52;box-shadow:inset 2px 0 0 #8fc6ab}
+  .bchip.ok i{background:#2f9e6f}
+  .bchip.fail{background:#fdecea;color:#b3382c;border-color:#f3c8c4}
+  .bchip.fail i{background:#d64541}
+  .bchip.block{background:#fdf6e7;color:#96650f}.bchip.block i{background:#d8a13c}
+  .lanes{max-height:452px;overflow:auto;padding-right:4px;margin:0 -2px}
+
+  /* 关键路径竖链 */
+  .crit-flow{display:flex;flex-direction:column}
+  .crit-node{display:flex;gap:9px;align-items:flex-start;padding-bottom:9px}
+  .crit-node:last-child{padding-bottom:0}
+  .crit-node .cbar{display:flex;flex-direction:column;align-items:center;flex:0 0 12px;align-self:stretch}
+  .crit-node .cbar i{width:7px;height:7px;border-radius:50%;background:#d64541;margin-top:4px;box-shadow:0 0 0 3px #fdf3f2}
+  .crit-node .cbar s{flex:1;width:1px;background:#f0d8d6;min-height:12px;text-decoration:none}
+  .crit-node:last-child .cbar s{display:none}
+  .crit-node .ctext{flex:1;min-width:0;display:flex;align-items:baseline;gap:7px}
+  .crit-node b{font-family:var(--mono);font-size:10.5px;color:#b23c37;flex:0 0 auto}
+  .crit-node span{font-size:11.5px;color:#3d4a61;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crit-node em{font-style:normal;font-size:10.5px;color:#a4acba;margin-left:auto;flex:0 0 auto}
+
+  /* 折叠区 */
+  details.fold{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden}
+  details.fold > summary{cursor:pointer;list-style:none;padding:11px 14px;font-size:12.5px;color:#3d4a61;
+    display:flex;align-items:center;gap:8px;font-weight:500}
+  details.fold > summary::-webkit-details-marker{display:none}
+  details.fold > summary:before{content:"▸";color:#a4acba;font-size:10px;transition:transform .15s}
+  details.fold[open] > summary:before{transform:rotate(90deg)}
+  details.fold > summary .cnt{margin-left:auto;font-size:11px;color:#98a1b0;font-weight:400}
+  details.fold .fold-body{padding:0 14px 14px}
+  details.fold .fold-body table{font-size:12px}
+
+  .dag-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:11px;color:var(--muted)}
+  .dag-foot .legend{margin:0;gap:9px;font-size:10.5px;color:#8d97a9}
+  .dag-foot .legend i{width:7px;height:7px;margin-right:4px;border-radius:2px}
+  .dag-foot #heatLegendBox{display:flex;align-items:center;gap:10px}
+  .plan-card .dagwrap{max-height:min(70vh,660px)}
+
+  /* 任务详情抽屉 */
+  .task-drawer{position:fixed;top:0;right:0;height:100vh;width:432px;max-width:94vw;background:#fff;
+    border-left:1px solid var(--line);box-shadow:-24px 0 64px rgba(16,24,40,.14);
+    transform:translateX(103%);transition:transform .26s cubic-bezier(.4,0,.2,1);
+    z-index:70;overflow:auto;padding:18px 20px 28px;display:block;margin:0;border-radius:0}
+  .task-drawer.open{transform:none}
+  .task-drawer h4{margin:0 0 14px;font-size:14px;line-height:1.45;padding-right:34px}
+  .task-drawer h4 .sub{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:3px}
+  .task-drawer .kv{grid-template-columns:84px 1fr;gap:8px 12px}
+  .dw-close{position:absolute;top:16px;right:16px;width:26px;height:26px;padding:0;border:0;border-radius:7px;
+    background:#f4f6f9;color:#6b7688;font-size:15px;line-height:1;display:grid;place-items:center}
+  .dw-close:hover{background:#e9edf4;color:var(--ink)}
+  .drawer-mask{position:fixed;inset:0;background:rgba(16,24,40,.16);opacity:0;pointer-events:none;
+    transition:opacity .2s;z-index:65}
+  .drawer-mask.on{opacity:1;pointer-events:auto}
+  @media(max-width:720px){
+    .kpi{padding:0 14px;min-width:78px}.hero-row{flex-wrap:wrap}.hero-actions{margin-left:0}
+    .task-drawer{width:94vw}
+  }
+
+  /* 工作区导航与操作层级 */
+  :root{--accent:#3455c8;--accent-soft:#eaf0ff;--muted:#58657a}
+  button:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent);outline-offset:3px
+  }
+  .tabs{
+    align-items:center;gap:6px;padding:10px clamp(12px,2vw,28px);
+    background:#fff;overflow-x:auto
+  }
+  button.tab{
+    flex:0 0 auto;min-height:40px;height:auto;padding:8px 14px;
+    border:1px solid transparent;border-radius:8px;color:#4d5b72;
+    font-size:14px;white-space:nowrap
+  }
+  button.tab:hover{background:#f2f5fb;color:#263a63}
+  button.tab.on{
+    border-color:#c9d7fb;background:var(--accent-soft);color:#2345ae;font-weight:700
+  }
+  .sidebar-new{border-color:#c5d3f8;background:#eef3ff;color:#2445a9}
+  .sidebar-new:hover{border-color:#9fb5ef;background:#e1eaff}
+  .sidebar-section{color:#58657a}
+  .spec-entry-actions button,.idea-actions button,.idea-confirm button{min-height:42px;height:auto}
+  .plan-hero{padding:18px 20px}
+  .hero-row{align-items:flex-start;flex-direction:column;gap:12px}
+  .hero-eyebrow{font-size:12px;color:#576783;font-weight:700;letter-spacing:0}
+  .hero-actions{margin-left:0;flex-wrap:wrap;flex-shrink:1}
+  .hero-actions button,.hero-actions .menu summary{min-height:38px;height:auto;padding:7px 13px}
+  .hero-actions button.primary{padding-inline:17px}
+  .hero-actions .menu-pop{left:0;right:auto;top:calc(100% + 4px)}
+  .hero-actions .scenario-action{color:#844010;background:#fff8ed;border-color:#efd4b7}
+  .hero-actions .scenario-action:hover{background:#fff0dc;border-color:#dcae7d}
+  .exec-status:not(:empty){margin:10px 0 0;font-size:13px;color:#33496d;overflow-wrap:anywhere}
+  .kpi-row{margin-top:16px;padding-top:14px;row-gap:10px}
+  .exec-file button{min-height:34px;height:auto;border-color:#c7d2e7}
+  .exec-file button.accent:hover{background:#2848b7;border-color:#2848b7}
+  .exec-entry-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+  button.loghead{
+    flex:0 0 auto;width:100%;height:auto;min-height:36px;border:0;border-radius:0;text-align:left
+  }
+  button.loghead:focus-visible{outline-offset:-3px}
+  .logbar.collapsed .logbody{display:none}
+  @media(min-width:1100px){
+    .content{flex-direction:row}
+    .content > .logbar{
+      flex:0 0 auto;width:clamp(250px,22vw,340px);min-height:0;max-height:none;
+      border-top:0;border-left:1px solid var(--line);box-shadow:none;transition:none
+    }
+    .content > .logbar.collapsed{width:145px;max-height:none}
+    button.loghead{padding:12px 14px;border-bottom:1px solid var(--line)}
+    .logbody{flex:1;min-height:0;padding:8px 12px}
+    .logbody .ev{
+      grid-template-columns:auto minmax(0,1fr);gap:1px 10px;
+      padding:7px 0;border-bottom:1px solid var(--line)
+    }
+    .logbody .ev .m{grid-column:1 / -1;overflow-wrap:anywhere}
+  }
+  @media(max-width:760px){
+    .app-sidebar{grid-template-columns:auto auto minmax(0,1fr)}
+    .tabs{padding:8px 12px}
+    button.tab{font-size:13px;padding-inline:11px}
+    .idea-actions,.idea-confirm{align-items:flex-start;flex-wrap:wrap}
+    .plan-hero{padding:14px}
+    .hero-actions{gap:6px}
   }
 </style>
 </head>
@@ -819,9 +1056,15 @@
     <div class="sidebar-footer">SE Workflow · 本地工作区</div>
   </aside>
   <div class="content">
-    <div class="workflow-config">
-      <div class="workflow-config-title"><b>工作流配置</b><span>调整分解粒度与任务编排</span></div>
-      <div class="workflow-config-grid">
+    <div class="workflow-main">
+    <div class="workflow-config" id="workflowConfig">
+      <div class="wf-bar">
+        <button class="wf-toggle" id="wfToggle" type="button"><span class="wf-caret">▸</span>⚙ 工作流配置</button>
+        <span class="wf-summary" id="wfSummary"></span>
+        <button class="primary wf-replan-mini" id="rePlanMiniBtn" type="button" hidden>重新编排</button>
+      </div>
+      <div class="wf-body" id="wfBody" hidden>
+        <div class="workflow-config-grid">
         <div class="workflow-config-field"><label for="granularity">分解粒度</label><select id="granularity"><option value="coarse">粗（按模块）</option><option value="medium" selected>中（按需求）</option><option value="fine">细（需求 × 层）</option></select></div>
         <div class="workflow-config-field"><label for="strategy">编排策略</label><select id="strategy"></select></div>
         <div class="workflow-config-field"><label for="maxParallel">并行上限</label><input type="number" id="maxParallel" value="3" min="1" max="8"></div>
@@ -829,14 +1072,15 @@
         <div class="workflow-config-field"><label for="autoReview">评审任务</label><select id="autoReview"><option value="off" selected>关</option><option value="on">开（编码→测试→评审）</option></select></div>
       </div>
       <div class="workflow-config-action"><span class="hint" id="strategyHint"></span><button class="primary" id="rePlanBtn" disabled>按当前策略重新编排</button></div>
+      </div>
     </div>
     <div class="trace-bar" id="traceBar"></div>
     <div class="tabs">
-      <div class="tab on" data-pane="spec">规格解析 <span class="n" id="nSpec"></span></div>
-      <div class="tab" data-pane="tasks">任务分解 <span class="n" id="nTask"></span></div>
-      <div class="tab" data-pane="plan">编排与可视化 <span class="n" id="nPlan"></span></div>
-      <div class="tab" data-pane="runs">运行与复盘</div>
-      <div class="tab" data-pane="workspace">项目工作区</div>
+      <button type="button" class="tab on" data-pane="spec" aria-current="page">规格解析 <span class="n" id="nSpec"></span></button>
+      <button type="button" class="tab" data-pane="tasks">任务分解 <span class="n" id="nTask"></span></button>
+      <button type="button" class="tab" data-pane="plan">编排与可视化 <span class="n" id="nPlan"></span></button>
+      <button type="button" class="tab" data-pane="runs">运行与复盘</button>
+      <button type="button" class="tab" data-pane="workspace" disabled>项目文件与对话</button>
     </div>
 
     <div class="panes">
@@ -846,6 +1090,8 @@
             <div class="spec-entry-title"><b>需求输入</b><span>可以先说想法，也可以直接提交已有规格</span></div>
             <div class="chips" id="exampleChips"></div>
           </div>
+          <div class="tpl-bar"><span class="tpl-label">项目类型模板</span><div class="chips" id="templateChips"></div></div>
+          <div class="hint" id="tplHint" style="margin-top:4px">选一个项目类型，分解粒度、评审开关、并行策略与阶段序列会按模板预置；也可手动改。</div>
           <div class="entry-scope" id="entryScope"></div>
           <div class="entry-modes">
             <button class="entry-mode on" id="ideaModeBtn" type="button">先说产品想法</button>
@@ -933,13 +1179,16 @@
             <button class="ghost" id="refreshRunsBtn" type="button">刷新</button>
           </div>
           <div class="runs-metrics" id="runMetrics"><div class="hint">选择一条运行记录，查看指标、计划偏差与改进建议。</div></div>
+          <div class="exec-output" id="execOutput" hidden></div>
+          <div class="runs-viz" id="runViz"><div class="hint">查看复盘后，这里会渲染阶段瀑布图与「计划 vs 实际」甘特双条。</div></div>
           <pre class="runs-report" id="runReport" hidden></pre>
         </div>
       </div>
     </div>
     <div class="file-preview" id="filePreview"><div class="file-preview-card"><div class="file-preview-head"><span id="previewName">文件</span><button id="closePreviewBtn">关闭</button></div><pre id="previewContent"></pre></div></div>
+    </div>
     <div class="logbar collapsed" id="logbar">
-      <div class="loghead" id="loghead"><b>事件流</b><span id="logCount">0 条</span><span style="margin-left:auto">点击展开 / 折叠</span></div>
+      <button class="loghead" id="loghead" type="button" aria-expanded="false" aria-controls="logBody"><b>事件流</b><span id="logCount">0 条</span><span id="logToggleIcon" style="margin-left:auto" aria-hidden="true">▸</span></button>
       <div class="logbody" id="logBody"></div>
     </div>
   </div>
@@ -952,6 +1201,10 @@ const state = {
   events: [], planDiff: null, history: [],
   selected: null, impactReqId: null, simIndex: -1, busy: false,
   projects: [], project: null, selectedContext: new Set(), chatBusy: false, runId: "",
+  heatMode: "off", runEventsCache: null,
+  templateKey: "", templates: [],
+  edgeMode: "all", viewMode: "kind", dagDir: "s", expandedGroups: {},
+  failIds: [], doneIds: [], replanCount: 0,
 };
 let ideaDraftBase = "";
 let ideaDraftCurrent = "";
@@ -1017,6 +1270,7 @@ async function boot(attempt = 0) {
     const box = $("#exampleChips");
     box.innerHTML = ex.examples.map(e => `<span class="chip" data-file="${e.file}">${e.name}</span>`).join("");
     box.querySelectorAll(".chip").forEach(c => c.onclick = () => loadExample(c.dataset.file));
+    loadTemplates(cfg.strategies);
     loadRuns();
 
     // 支持 ?file=spec_case_b.md&strategy=max_parallel&auto=1 直接跑到结果页（课堂演示用）
@@ -1047,6 +1301,70 @@ function updateStrategyHint(list) {
   const v = $("#strategy").value;
   const s = list.find(x => x.key === v);
   $("#strategyHint").textContent = s ? s.desc : "";
+  updateWfSummary();
+}
+
+/* 工作流配置折叠条：默认收起为一行摘要，点开才是完整表单 */
+function updateWfSummary() {
+  const el = $("#wfSummary");
+  if (!el) return;
+  const txt = s => s && s.selectedIndex >= 0 ? s.options[s.selectedIndex].text : "";
+  const parts = [];
+  const gv = txt($("#granularity")); if (gv) parts.push(gv.split("（")[0]);
+  const sv = $("#strategy").value ? txt($("#strategy")) : ""; if (sv) parts.push(sv);
+  parts.push(`并行 ${$("#maxParallel").value || 3}`, `单角色 ${$("#wipLimit").value || 2}`, `评审 ${$("#autoReview").value === "on" ? "开" : "关"}`);
+  el.textContent = parts.join(" · ");
+}
+
+$("#wfToggle").onclick = () => {
+  const open = $("#workflowConfig").classList.toggle("open");
+  $("#wfBody").hidden = !open;
+};
+["granularity", "strategy", "maxParallel", "wipLimit", "autoReview"].forEach(id => $("#" + id).addEventListener("change", updateWfSummary));
+
+/* ---------------- M4 项目类型模板 ---------------- */
+let strategyList = [];
+
+async function loadTemplates(strategies) {
+  strategyList = strategies || [];
+  try {
+    const data = await api("/api/templates");
+    const tpls = data.templates || [];
+    if (!tpls.length) return;
+    state.templates = tpls;
+    if (!state.templateKey) state.templateKey = (tpls.find(t => t.default) || tpls[0]).key;
+    const box = $("#templateChips");
+    box.innerHTML = tpls.map(t => `<span class="chip${t.key === state.templateKey ? " on" : ""}" data-tpl="${esc(t.key)}">${esc(t.name)}</span>`).join("");
+    box.querySelectorAll("[data-tpl]").forEach(c => c.onclick = () => selectTemplate(c.dataset.tpl));
+    renderTplHint();
+  } catch (e) { /* 模板加载失败不影响主流程 */ }
+}
+
+function selectTemplate(key) {
+  state.templateKey = key;
+  const t = (state.templates || []).find(x => x.key === key) || {};
+  const d = t.decompose || {}, o = t.orchestrate || {};
+  if (d.granularity) $("#granularity").value = d.granularity;
+  if (typeof d.auto_review_task === "boolean") $("#autoReview").value = d.auto_review_task ? "on" : "off";
+  if (o.strategy) {
+    $("#strategy").value = o.strategy;
+    updateStrategyHint(strategyList);
+  }
+  if (o.max_parallel) $("#maxParallel").value = o.max_parallel;
+  if (typeof o.per_role_wip_limit === "number") $("#wipLimit").value = o.per_role_wip_limit;
+  document.querySelectorAll("#templateChips [data-tpl]").forEach(c => c.classList.toggle("on", c.dataset.tpl === key));
+  renderTplHint();
+  updateWfSummary();
+  logEvent("info", "template", "切换", `已应用项目模板「${t.name || key}」：配置已按模板预置，提交后阶段序列会真实变化`);
+}
+
+function renderTplHint() {
+  const el = $("#tplHint");
+  if (!el) return;
+  const t = (state.templates || []).find(x => x.key === state.templateKey);
+  if (!t) { el.textContent = "选一个项目类型，分解粒度、评审开关、并行策略与阶段序列会按模板预置；也可手动改。"; return; }
+  const st = t.stages || {};
+  el.textContent = `${t.description || ""}（收敛：${st.converge === false ? "跳过" : "开启"}｜闸门：${(t.gates || []).join("/") || "—"}）`;
 }
 
 async function loadExample(file) {
@@ -1062,10 +1380,11 @@ async function run(requireCompleteSpec = false) {
   if (!text) return;
   if (state.busy) return;
   setBusy(true);
-  $("#logbar").classList.remove("collapsed");
+  setLogExpanded(true);
   try {
     const payload = {
       spec_text: text,
+      template: state.templateKey || undefined,
       decompose: { granularity: $("#granularity").value, auto_review_task: $("#autoReview").value === "on" },
       orchestrate: readOrchestrate(),
     };
@@ -1078,6 +1397,7 @@ async function run(requireCompleteSpec = false) {
     lastRunTrace = data.trace || null;
     renderTraceBar();
     state.runId = data.run_id || "";
+    state.runEventsCache = null;
     loadRuns();
     pushHistory(data);
     saveWorkflow();
@@ -1110,8 +1430,8 @@ function readOrchestrate() {
 
 function applyResult(data, keepTab) {
   state.spec = data.spec; state.tasks = data.tasks; state.plan = data.plan;
-  if (!keepTab) state.impactReqId = null;
-  state.coverage = data.coverage; state.meta = data.meta || state.meta;
+  if (!keepTab) { state.impactReqId = null; state.failIds = []; state.doneIds = []; state.replanCount = 0; }
+  state.coverage = data.coverage; state.validation = data.validation || null; state.meta = data.meta || state.meta;
   if (data.meta && data.meta.llm) updateLlmBadge(data.meta.llm);
   state.planDiff = data.plan_diff || null;
   state.selected = null;
@@ -1133,6 +1453,7 @@ function setBusy(b) {
   $("#makeDraftBtn").disabled = b;
   $("#ideaRunBtn").disabled = b || !$("#ideaConfirmCheck").checked;
   $("#runBtn").innerHTML = b ? '<span class="spinner"></span> 处理中…' : "解析并分解";
+  updateExecuteControls();
 }
 
 function setEntryMode(mode) {
@@ -1156,7 +1477,7 @@ async function makeIdeaDraft(proposal) {
     ? "已选定方案，正在按该方案重新生成规格…（约 10 秒）"
     : "正在组织多角色讨论、比较建设方案…（约 10 秒；失败会自动退回模板）";
   try {
-    const data = await api("/api/draft-spec", {idea, proposal});
+    const data = await api("/api/draft-spec", {idea, proposal, template: state.templateKey || undefined});
     ideaDraftBase = data.draft_markdown || "";
     ideaDraftCurrent = ideaDraftBase;
     ideaChoiceSchema = data.choice_questions || [];
@@ -1173,7 +1494,7 @@ async function makeIdeaDraft(proposal) {
     const keptDecisions = ideaDiscussionData && Array.isArray(ideaDiscussionData.decisions)
       ? ideaDiscussionData.decisions.filter(x => x && newNames.has(x.proposal))
       : [];
-    ideaDiscussionData = {discussion: data.discussion, proposals: data.proposals, evaluations: data.evaluations, open_questions: data.open_questions, rebuttals: data.rebuttals || [], consensus: data.consensus || null, converge_mode: data.converge_mode || "", decisions: keptDecisions} || null;
+    ideaDiscussionData = {discussion: data.discussion, proposals: data.proposals, evaluations: data.evaluations, open_questions: data.open_questions, critiques: data.critiques || [], debate_meta: data.debate_meta || null, rebuttals: data.rebuttals || [], consensus: data.consensus || null, converge_mode: data.converge_mode || "", decisions: keptDecisions} || null;
     ideaSelectedProposal = data.selected_proposal || proposal || "";
     if (proposal) recordDecision(ideaSelectedProposal, "确认", (decisionOf(ideaDiscussionData, ideaSelectedProposal) || {}).reason || "");
     renderDiscussion(ideaDiscussionData, ideaSelectedProposal);
@@ -1283,6 +1604,10 @@ function renderDiscussion(d, selected) {
     "<span><b>" + esc(ev.role) + "</b> → " + esc(ev.proposal) + "　" + esc(ev.comment) + renderRisk(ev.risk) + "</span></div>"
   ).join("");
   const stanceCls = s => s === "支持" ? "support" : s === "反驳" ? "doubt" : "supp2";
+  const critiques = (d.critiques || []).map(rb =>
+    "<div class=\"eval-row\"><span class=\"eval-verdict " + stanceCls(rb.stance) + "\">" + esc(rb.stance) + "</span>" +
+    "<span><b>" + esc(rb.role) + "</b> → 评 " + esc(rb.target_role) + "　" + esc(rb.content) + renderRisk(rb.risk) + "</span></div>"
+  ).join("");
   const rebuttals = (d.rebuttals || []).map(rb =>
     "<div class=\"eval-row\"><span class=\"eval-verdict " + stanceCls(rb.stance) + "\">" + esc(rb.stance) + "</span>" +
     "<span><b>" + esc(rb.role) + "</b> → 回应 " + esc(rb.target_role) + "　" + esc(rb.content) + renderRisk(rb.risk) + "</span></div>"
@@ -1308,8 +1633,10 @@ function renderDiscussion(d, selected) {
     (x.reason ? "　理由：" + esc(x.reason) : "") + "</span></div>"
   ).join("");
   const openq = (d.open_questions || []).length ? "<ul class=\"openq\">" + d.open_questions.map(q => "<li>" + esc(q) + "</li>").join("") + "</ul>" : "";
+  const flowNote = (d.debate_meta && d.debate_meta.flow) ? " · " + esc(d.debate_meta.flow) : "";
   box.innerHTML =
-    "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多体讨论（观点清单）</span><span class=\"disc-sec-note\">四角色固定，观点带依据、风险等级、触发条件与是否需裁决</span></div>" + roles + "</div>" +
+    "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多体讨论（观点清单）</span><span class=\"disc-sec-note\">四角色固定，观点带依据、风险等级、触发条件与是否需裁决" + flowNote + "</span></div>" + roles + "</div>" +
+    (critiques ? "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">第一轮互评（看了别人的独立发言后表态）</span><span class=\"disc-sec-note\">每条点名对象与立场；反驳需给替代建议</span></div>" + critiques + "</div>" : "") +
     "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">建设方案（点击卡片选定；不合适可暂缓或不采纳）</span><span class=\"disc-sec-note\">只有选定的方案会进入规格</span></div><div class=\"prop-cards\">" + proposals + "</div></div>" +
     "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">多方评价（分歧与风险）</span></div>" + evals + "</div>" +
     (rebuttals ? "<div class=\"disc-sec\"><div class=\"disc-sec-head\"><span class=\"disc-sec-title\">第二轮回应（互相回应，走向收敛）</span><span class=\"disc-sec-note\">每条回应点名对象与立场；反驳需给替代建议</span></div>" + rebuttals + "</div>" : "") +
@@ -1361,6 +1688,13 @@ function buildDiscussionMarkdown() {
       }
     });
   });
+  if ((d.critiques || []).length) {
+    lines.push("", "## 第一轮互评（独立发言后互相表态）");
+    d.critiques.forEach(rb => {
+      lines.push("- [" + rb.stance + "] " + rb.role + " → 评 " + rb.target_role + "：" + rb.content +
+        (rb.risk && typeof rb.risk === "object" && rb.risk.content ? "（风险：" + rb.risk.content + "）" : ""));
+    });
+  }
   lines.push("", "## 建设方案");
   (d.proposals || []).forEach(p => {
     lines.push("", "### " + p.name, "- 目标：" + (p.goal || ""));
@@ -1736,89 +2070,192 @@ function renderPlan() {
   const st = p.stats || {};
   const byId = Object.fromEntries(state.tasks.map(t => [t.task_id, t]));
   const critSet = new Set(p.critical_path || []);
+  const rst = dynamicRunState();
+  const blkRun = blockedByFail(rst);
+  const stateOf = id => rst.fail.has(id) ? "fail" : blkRun.has(id) ? "block" : rst.done.has(id) ? "ok" : "";
+  const cp = p.critical_path || [];
+  const blockedList = p.blocked || [];
+  const stalled = st.blocked_count || blockedList.length;
 
   $("#planBody").innerHTML = `
     ${p.valid ? "" : `<div class="banner err">计划未通过校验，以下问题需先修正：<br>${p.errors.map(esc).join("<br>")}</div>`}
-    <div class="card">
-      <h4>${esc(p.plan_id)}<span class="sub">策略：${esc(strategyLabel(p.strategy))} · 生成于 ${esc(p.generated_at)}</span>
-        <span style="margin-left:auto"><button id="simFailBtn" class="ghost">⚡ 注入失败→动态重排</button><button id="simBtn" class="ghost">▷ 演练推进</button></span></h4>
-      <div class="stats">
-        <div class="stat"><b>${st.task_count || 0}</b><span>任务总数</span></div>
-        <div class="stat"><b>${st.batch_count || 0}</b><span>执行批次</span></div>
-        <div class="stat"><b>${st.max_parallel_width || 0}</b><span>最大并行宽度</span></div>
-        <div class="stat"><b>${st.total_effort_days || 0}</b><span>总工作量（人日）</span></div>
-        <div class="stat"><b>${st.critical_path_days || 0}</b><span>关键路径（人日）</span></div>
-        <div class="stat"><b>${st.max_slack_days || 0}</b><span>最大任务时差（人日）</span></div>
-        <div class="stat"><b>${st.blocked_count || 0}</b><span>未进入批次</span></div>
+    ${coverageGateBannerHtml()}
+    <section class="card plan-hero">
+      <div class="hero-row">
+      <div class="hero-id">
+        <span class="hero-eyebrow">编排计划</span>
+        <b class="hero-title">${esc(p.plan_id)}<span class="ver-badge" title="${p.supersedes && p.supersedes.plan_id ? `取代 ${esc(p.supersedes.plan_id)} v${p.supersedes.version}，旧版本已冻结不可变` : `计划已冻结为 v${p.version || 1}，修改将生成新版本`} · 配置指纹 ${esc(p.config_fingerprint || "—")}">v${p.version || 1}</span></b>
+        <span class="hero-meta">${esc(strategyLabel(p.strategy))} · ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</span>
       </div>
-    </div>
-
-    <div class="card">
-      <h4>任务依赖图<span class="sub">按拓扑层级从左到右排布，红线为关键路径，点击节点看详情</span></h4>
-      <div class="dagwrap">${renderDag(state.tasks, p, byId, critSet)}</div>
-      <div class="hint" style="margin-top:8px">图宽超过可视区时可左右拖动底部滚动条；悬停节点可查看任务详情，点击需求表中的行可高亮关联任务。</div>
-      <div class="legend">
-        ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
-        <span><i style="background:#c0392b"></i>关键路径</span>
-        <span><i style="background:#fff;border:1px dashed #b45309"></i>待确认/阻塞</span>
-        ${state.impactReqId ? `<span><i style="background:#0f766e"></i>需求直接关联</span><span><i style="background:#7c3aed"></i>依赖下游</span>` : ""}
+      <div class="hero-actions">
+        <button id="execBtn" class="primary" type="button"${state.busy ? " disabled" : ""}>${state.executing ? "正在生成代码…" : "真实执行 · 生成代码"}</button>
+        <button id="viewExecBtn" type="button">查看运行与产物</button>
+        <button id="simBtn" type="button">演练推进</button>
+        <details class="menu" id="exportMenu">
+          <summary>⭳ 导出<i> ▾</i></summary>
+          <div class="menu-pop">
+            <button id="exportWbsBtn" type="button">Markdown WBS</button>
+            <button id="exportMermaidBtn" type="button">Mermaid 流程图</button>
+          </div>
+        </details>
+        <button id="simFailBtn" class="scenario-action" type="button">模拟失败并重排</button>
       </div>
-    </div>
+      </div>
+      <p class="exec-status" id="execStatus" role="status">${esc(state.execStatus || "")}</p>
+      <div class="kpi-row">
+        <div class="kpi"><b>${st.task_count || 0}</b><span>任务</span></div>
+        <div class="kpi"><b>${st.batch_count || 0}</b><span>批次</span></div>
+        <div class="kpi"><b>${st.max_parallel_width || 0}</b><span>最大并行</span></div>
+        <div class="kpi"><b>${st.total_effort_days || 0}</b><span>总工作量 · 人日</span></div>
+        <div class="kpi accent"><b>${st.critical_path_days || 0}</b><span>关键路径 · 人日</span></div>
+        ${stalled ? `<div class="kpi danger"><b>${stalled}</b><span>未进入批次</span></div>` : ""}
+      </div>
+    </section>
 
-    <div class="card">
-      <h4>执行批次（泳道）<span class="sub">同一批次内任务可并行；批次之间有依赖，必须顺序推进</span></h4>
-      ${(p.batches || []).map(b => `
-        <div class="lane">
-          <div class="lane-id"><b>第 ${b.batch_index} 批</b>${b.task_ids.length} 个任务<br>并行 ≤ ${b.parallel_limit}</div>
-          <div class="lane-body">
-            ${b.task_ids.map(id => {
-              const t = byId[id] || {title: id, kind: "backend"};
-              return `<span class="tchip ${critSet.has(id) ? "crit" : ""}" data-task="${id}">
-                <i class="dot" style="background:${KIND_COLOR[t.kind] || "#888"}"></i>
-                <b class="src">${esc(id)}</b> ${esc(t.title.length > 18 ? t.title.slice(0, 17) + "…" : t.title)}
-                <span class="src">${esc(t.suggested_role || "")}</span></span>`;
+    <div class="plan-grid">
+      <section class="card plan-card">
+        <div class="plan-card-head">
+          <h4>依赖图</h4>
+          <div class="plan-tools">
+            <div class="seg" id="segView">
+              <button type="button" data-v="kind" class="${state.viewMode === "kind" ? "on" : ""}">按类型</button>
+              <button type="button" data-v="batch" class="${state.viewMode === "batch" ? "on" : ""}">按批次</button>
+              <button type="button" data-v="single" class="${state.viewMode === "single" ? "on" : ""}">单任务</button>
+            </div>
+            <div class="seg" id="segDir">
+              <button type="button" data-v="s" class="${state.dagDir === "s" ? "on" : ""}">迂回</button>
+              <button type="button" data-v="v" class="${state.dagDir === "v" ? "on" : ""}">纵向</button>
+              <button type="button" data-v="h" class="${state.dagDir === "h" ? "on" : ""}">横向</button>
+            </div>
+            <div class="seg" id="segEdge">
+              <button type="button" data-v="all" class="${state.edgeMode === "all" ? "on" : ""}">全部连线</button>
+              <button type="button" data-v="crit" class="${state.edgeMode === "crit" ? "on" : ""}">仅关键</button>
+            </div>
+            <select id="heatMode" class="heat-select" title="热力着色">
+              <option value="off"${state.heatMode === "off" ? " selected" : ""}>热力关闭</option>
+              <option value="effort"${state.heatMode === "effort" ? " selected" : ""}>工作量热力</option>
+              <option value="downstream"${state.heatMode === "downstream" ? " selected" : ""}>被依赖热力</option>
+              <option value="run"${state.heatMode === "run" ? " selected" : ""}>执行状态热力</option>
+            </select>
+          </div>
+        </div>
+        ${dynStripHtml()}
+        <div class="dagwrap" id="dagBox" title="悬停卡片只看相关连线，点击任务看详情">${renderDag(state.tasks, p, byId, critSet)}</div>
+        <div class="dag-foot">
+          <span class="legend">
+            ${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}
+            <span><i style="background:#c0392b"></i>关键路径</span>
+          </span>
+          <span id="heatLegendBox">${heatLegend(dagHeatData(state.tasks))}</span>
+        </div>
+      </section>
+
+      <div class="plan-side">
+        <section class="card plan-card">
+          <div class="side-sec">
+            <div class="plan-card-head">
+              <h4>执行批次</h4>
+              <span class="sub">${st.batch_count || 0} 批 · 并行 ≤ ${st.max_parallel_width || 1}</span>
+            </div>
+            <div class="lanes">
+            ${(p.batches || []).map(b => `
+              <div class="batch-item" title="${esc(b.rationale || "")}">
+                <div class="batch-no">${String(b.batch_index).padStart(2, "0")}</div>
+                <div class="batch-chips">
+                  ${b.task_ids.map(id => {
+                    const t = byId[id] || {title: id, kind: "backend"};
+                    const so = stateOf(id);
+                    const title = t.title.length > 12 ? t.title.slice(0, 11) + "…" : t.title;
+                    return `<span class="bchip ${so}${critSet.has(id) ? " crit" : ""}" data-task="${id}">
+                      <i style="${so ? "" : "background:" + (KIND_COLOR[t.kind] || "#888")}"></i><b class="src" style="color:inherit">${esc(id)}</b> ${esc(title)}</span>`;
+                  }).join("")}
+                </div>
+              </div>`).join("") || `<div class="hint">没有可执行批次</div>`}
+          </div>
+          </div>
+
+          <div class="side-sec">
+            <div class="plan-card-head">
+              <h4>关键路径</h4>
+              <span class="sub">${cp.length} 个任务 · ${st.critical_path_days || 0} 人日</span>
+            </div>
+          ${cp.length ? `<div class="crit-flow">
+            ${cp.map(id => {
+              const t = byId[id] || {};
+              return `<div class="crit-node" data-task="${id}">
+                <div class="cbar"><i></i><s></s></div>
+                <div class="ctext"><b>${esc(id)}</b><span>${esc(t.title || "")}</span><em>${esc(t.estimate_days || "")}d</em></div>
+              </div>`;
             }).join("")}
           </div>
-          <div class="lane-body" style="grid-column:2;color:var(--muted);font-size:11px">${esc(b.rationale || "")}</div>
-        </div>`).join("")}
-    </div>
+          <div class="hint" style="margin-top:10px">按批次排布的理论工期约 ${st.scheduled_wall_days || 0} 人日，并行节省 ${st.parallel_saving_days || 0} 人日；链外任务最多可浮动 ${st.max_slack_days || 0} 人日不影响总工期。</div>`
+          : `<div class="hint">无关键路径（任务为空或全部被阻塞）。</div>`}
+          </div>
 
-    <div class="card">
-      <h4>关键路径<span class="sub">工期压不下去的根本原因；想缩短总工期只能优化这条链</span></h4>
-      ${(p.critical_path || []).length
-        ? `<div class="lane-body">${p.critical_path.map((id, i) => {
-            const t = byId[id] || {};
-            return `${i ? '<span style="color:var(--muted)">→</span>' : ""}<span class="tchip crit" data-task="${id}"><b class="src">${esc(id)}</b> ${esc(t.title || "")}</span>`;
-          }).join("")}</div>
-          <div class="hint" style="margin-top:8px">累计 ${st.critical_path_days || 0} 人日；按批次排布的理论工期约 ${st.scheduled_wall_days || 0} 人日，并行节省 ${st.parallel_saving_days || 0} 人日；链外任务最大可浮动 ${st.max_slack_days || 0} 人日不影响总工期。</div>`
-        : `<div class="hint">无关键路径（任务为空或全部被阻塞）。</div>`}
-    </div>
+          <details class="fold"${blockedList.length ? " open" : ""}>
+          <summary>未进入批次<span class="cnt">${blockedList.length}</span></summary>
+          <div class="fold-body">
+            ${blockedList.length
+              ? `<table><tbody>${blockedList.map(b => `<tr><td class="src" style="width:64px">${esc(b.task_id)}</td>
+                  <td>${esc((byId[b.task_id] || {}).title || "—")}<span class="dim">${esc(b.reason)}</span></td></tr>`).join("")}</tbody></table>`
+              : `<div class="hint">全部任务都进入了批次。</div>`}
+          </div>
+        </details>
 
-    <div class="card">
-      <h4>未进入批次的任务<span class="sub">待确认 / 循环依赖 / 依赖缺失 / 被前置阻塞</span></h4>
-      ${(p.blocked || []).length
-        ? `<table><thead><tr><th style="width:70px">任务</th><th style="width:180px">任务名</th><th>阻塞原因</th></tr></thead><tbody>
-            ${p.blocked.map(b => `<tr><td class="src">${esc(b.task_id)}</td><td>${esc((byId[b.task_id] || {}).title || "—")}</td>
-            <td><span class="tag blocked">阻塞</span> ${esc(b.reason)}</td></tr>`).join("")}
-          </tbody></table>`
-        : `<div class="hint">全部任务都进入了批次。</div>`}
-    </div>
-
-    <div class="card">
-      <h4>编排依据<span class="sub">这些是"为什么这么排"的可核验说明</span></h4>
-      <ul class="rationale">${(p.rationale || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+        <details class="fold">
+          <summary>编排依据<span class="cnt">${(p.rationale || []).length}</span></summary>
+          <div class="fold-body"><ul class="rationale">${(p.rationale || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
+        </details>
+        </section>
+      </div>
     </div>
 
     <div id="planDiffBox"></div>
-    <div class="card" id="taskDetail" style="display:none"></div>`;
+    <div class="task-drawer" id="taskDetail"></div>
+    <div class="drawer-mask" id="drawerMask"></div>`;
 
   $("#planBody").querySelectorAll("[data-task]").forEach(el => {
     el.onclick = () => showTaskDetail(el.dataset.task);
   });
+  // 分组卡片：点头部展开/收起任务明细
+  $("#planBody").querySelectorAll("[data-group]").forEach(el => {
+    el.onclick = () => {
+      const k = el.dataset.group;
+      if (state.expandedGroups[k]) delete state.expandedGroups[k]; else state.expandedGroups[k] = true;
+      renderDagOnly();
+    };
+  });
   const sim = $("#simBtn");
   if (sim) sim.onclick = simulateRun;
+  const viewExec = $("#viewExecBtn");
+  if (viewExec) viewExec.onclick = () => {
+    switchTab("runs");
+    const output = $("#execOutput");
+    if (!output.hidden) output.scrollIntoView({ block: "nearest" });
+  };
   const simFail = $("#simFailBtn");
   if (simFail) simFail.onclick = injectFailAndReplan;
+  const exWbs = $("#exportWbsBtn");
+  const exMenu = $("#exportMenu");
+  const closeExportMenu = () => { if (exMenu) exMenu.open = false; };
+  if (exWbs) exWbs.onclick = () => { exportPlan("wbs"); closeExportMenu(); };
+  const exMmd = $("#exportMermaidBtn");
+  if (exMmd) exMmd.onclick = () => { exportPlan("mermaid"); closeExportMenu(); };
+  const heatSel = $("#heatMode");
+  if (heatSel) heatSel.onchange = () => setHeatMode(heatSel.value);
+  const segBind = (sel, key) => {
+    const box = $(sel);
+    if (!box) return;
+    box.querySelectorAll("button").forEach(b => b.onclick = () => {
+      state[key] = b.dataset.v;
+      renderPlan();
+    });
+  };
+  segBind("#segView", "viewMode");
+  segBind("#segDir", "dagDir");
+  segBind("#segEdge", "edgeMode");
+  const mask = $("#drawerMask");
+  if (mask) mask.onclick = closeTaskDetail;
   if (state.planDiff) renderPlanDiff(state.planDiff);
 }
 
@@ -1826,8 +2263,332 @@ function strategyLabel(key) {
   return {dependency_first:"依赖优先", max_parallel:"并行最大化", role_batch:"角色批量", critical_path:"关键路径优先"}[key] || key;
 }
 
+/* ---------------- 运行态（动态）：已完成 / 未完成 / 阻塞链 ---------------- */
+function dynamicRunState() {
+  const st = { done: new Set(state.doneIds || []), fail: new Set(state.failIds || []), running: new Set() };
+  (state.runEventsCache || []).forEach(e => {
+    const tid = (e.data || {}).task_id;
+    if (!tid) return;
+    if (e.type === "task.done") { st.done.add(tid); st.fail.delete(tid); st.running.delete(tid); }
+    else if (e.type === "task.fail") { st.fail.add(tid); st.done.delete(tid); st.running.delete(tid); }
+    else if (e.type === "task.retry") { st.fail.add(tid); }
+    else if (e.type === "task.start" && !st.done.has(tid) && !st.fail.has(tid)) st.running.add(tid);
+  });
+  state.tasks.forEach(t => { if (t.status === "done") st.done.add(t.task_id); });
+  return st;
+}
+
+// 传递下游：某任务不完成时，所有直接/间接依赖它的任务
+function downstreamSet(id) {
+  const rev = {};
+  state.tasks.forEach(t => (t.depends_on || []).forEach(d => (rev[d] = rev[d] || []).push(t.task_id)));
+  const out = new Set();
+  const stack = [...(rev[id] || [])];
+  while (stack.length) {
+    const c = stack.pop();
+    if (out.has(c)) continue;
+    out.add(c);
+    stack.push(...(rev[c] || []));
+  }
+  return out;
+}
+
+function blockedByFail(st) {
+  const out = new Set();
+  st.fail.forEach(f => downstreamSet(f).forEach(x => { if (!st.done.has(x)) out.add(x); }));
+  st.fail.forEach(f => out.delete(f));
+  return out;
+}
+
+/* 覆盖分级校验：默认一行摘要，点开才展开明细。Error=缺口（红），Warning=提醒（琥珀） */
+function coverageGateBannerHtml() {
+  const v = state.validation;
+  if (!v || !v.issues || !v.issues.length) return "";
+  const errs = v.issues.filter(i => i.level === "error");
+  const warns = v.issues.filter(i => i.level === "warning");
+  const row = i => `<li><b>${i.level === "error" ? "缺口" : "提醒"}</b> ${esc(i.message)}</li>`;
+  const bad = errs.length > 0;
+  return `<details class="gate-strip${bad ? " err" : ""}">
+    <summary>${bad ? "⚠" : "◆"} 覆盖校验：${errs.length} 个缺口 · ${warns.length} 个提醒<i>▸</i></summary>
+    <div class="gate-body">
+      <ul class="gate-list">${[...errs, ...warns].map(row).join("")}</ul>
+      ${bad ? `<div class="hint">缺口需求建议重新分解（换粒度/模板）或手动补任务并标注出处。</div>` : ""}
+    </div>
+  </details>`;
+}
+
+/* 计划导出：Markdown WBS / Mermaid 流程图，直接下载文件 */
+async function exportPlan(kind) {
+  if (!state.tasks || !state.tasks.length) return;
+  try {
+    const d = await api("/api/export", {spec: state.spec, tasks: state.tasks, plan: state.plan});
+    if (!d.ok) { logEvent("error", "export", "失败", d.error || "导出失败"); return; }
+    const text = kind === "wbs" ? d.wbs_md : d.mermaid;
+    const name = kind === "wbs" ? "wbs.md" : "plan-flow.mmd";
+    const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(a.href);
+    logEvent("info", "export", "导出", `已导出 ${name}（${kind === "wbs" ? "Markdown WBS" : "Mermaid 流程图"}）`);
+  } catch (e) { logEvent("error", "export", "失败", e.message); }
+}
+
+function dynStripHtml() {
+  const st = dynamicRunState();
+  if (!st.done.size && !st.fail.size && !st.running.size) return ""; // 计划态不占行
+  const blocked = blockedByFail(st);
+  const fails = [...st.fail].slice(0, 4).join("、");
+  return `<div class="dyn-strip"><b>运行态</b>
+    <span>已完成 <b style="color:#2f7a3e">${st.done.size}</b></span>
+    <span>未完成 <b style="color:#c0392b">${st.fail.size}</b>${fails ? "（" + esc(fails) + "）" : ""}</span>
+    <span>阻塞 <b style="color:#b45309">${blocked.size}</b></span>
+    <span>重排 <b>${state.replanCount || 0}</b> 次</span>
+    <span style="color:#7a869f">下游持续阻塞 · 重排将失败任务放回较早批次返工</span></div>`;
+}
+
 /* ---------------- DAG 绘制 ---------------- */
+/* 分组视图：同类任务折叠成卡片，组间只画聚合箭头 */
+function renderDagGrouped(tasks, plan, byId, critSet, mode) {
+  if (!tasks.length) return "";
+  // ① 建组
+  const groups = [];
+  if (mode === "batch") {
+    const bs = ((plan && plan.batches) || []).filter(b => (b.task_ids || []).some(id => byId[id]));
+    bs.forEach(b => groups.push({key: "b" + b.batch_index, name: "批次 " + Number(b.batch_index), ids: b.task_ids.filter(id => byId[id]), color: "#64748b"}));
+    const inPlan = new Set(groups.flatMap(g => g.ids));
+    const rest = tasks.filter(t => !inPlan.has(t.task_id)).map(t => t.task_id);
+    if (rest.length) groups.push({key: "brest", name: "阻塞 / 未排期", ids: rest, color: "#d8a13c"});
+  } else {
+    const batchOf = {};
+    ((plan && plan.batches) || []).forEach(b => (b.task_ids || []).forEach(id => batchOf[id] = Number(b.batch_index)));
+    const byBatch = (a, b) => ((batchOf[a] ?? 999) - (batchOf[b] ?? 999)) || a.localeCompare(b);
+    Object.keys(KIND_ZH).forEach(k => {
+      const ids = tasks.filter(t => t.kind === k).map(t => t.task_id).sort(byBatch);
+      if (ids.length) groups.push({key: "k" + k, name: KIND_ZH[k], ids, color: KIND_COLOR[k]});
+    });
+    const known = new Set(Object.keys(KIND_ZH));
+    const rest = tasks.filter(t => !known.has(t.kind)).map(t => t.task_id).sort(byBatch);
+    if (rest.length) groups.push({key: "krest", name: "其他", ids: rest, color: "#94a3b8"});
+  }
+  if (!groups.length) return "";
+
+  // ② 组间聚合依赖（一条边代替 N 条任务边；crit 模式只保留关键路径对）
+  const gOf = {};
+  groups.forEach(g => g.ids.forEach(id => gOf[id] = g.key));
+  const pairs = {};
+  tasks.forEach(t => (t.depends_on || []).forEach(d => {
+    const ga = gOf[d], gb = gOf[t.task_id];
+    if (!ga || !gb || ga === gb) return;
+    if (state.edgeMode === "crit" && !(critSet.has(d) && critSet.has(t.task_id))) return;
+    const k = ga + "|" + gb;
+    pairs[k] = (pairs[k] || 0) + 1;
+  }));
+
+  // ③ 组间分层（列 = 依赖层级）
+  const gDeps = {};
+  Object.keys(pairs).forEach(k => { const [a, b] = k.split("|"); (gDeps[b] = gDeps[b] || new Set()).add(a); });
+  const keys = groups.map(g => g.key);
+  const glayer = {};
+  const gl = (k, st) => {
+    if (glayer[k] != null) return glayer[k];
+    if (st.has(k)) return 1;
+    st.add(k);
+    const ds = [...(gDeps[k] || [])].filter(d => keys.includes(d));
+    glayer[k] = ds.length ? 1 + Math.max(...ds.map(d => gl(d, st))) : 1;
+    st.delete(k);
+    return glayer[k];
+  };
+  keys.forEach(k => gl(k, new Set()));
+
+  // ④ 布局（s=迂回蛇形【默认】 v=纵向 h=横向）
+  const dir = state.dagDir || "s";
+  const CW = 248, HEADH = 30, ROWH = 22, PAD = 24, GAP = 84, VGAP = 16;
+  const isOpen = g => !!state.expandedGroups[g.key];
+  // 默认收起：卡片只有头部一行；点击头部展开任务明细
+  const sizeOf = g => HEADH + (isOpen(g) ? g.ids.length * ROWH + 10 : 8);
+  const cols = {};
+  groups.forEach(g => (cols[glayer[g.key]] = cols[glayer[g.key]] || []).push(g));
+  const maxLv = Math.max(...Object.keys(cols).map(Number));
+  const cross = {}; // 同层内卡片的总长
+  Object.entries(cols).forEach(([lv, gs]) => {
+    cross[lv] = gs.reduce((s, g) => s + sizeOf(g), 0) + (gs.length - 1) * VGAP;
+  });
+  const pos = {};
+  const layerBox = {}; // 层块包围盒（迂回模式连线用）
+  const layerIdx = {}; // 层在行内的序号（迂回模式）
+  let W, H;
+  if (dir === "h") {
+    let x = PAD;
+    const colX = {};
+    for (let lv = 1; lv <= maxLv; lv++) { colX[lv] = x; x += CW + GAP; }
+    H = Math.max(...Object.values(cross), 80) + PAD * 2;
+    W = x - GAP + PAD;
+    Object.entries(cols).forEach(([lv, gs]) => {
+      let y = PAD + (H - PAD * 2 - cross[lv]) / 2;
+      gs.forEach(g => {
+        pos[g.key] = {x: colX[lv], y, w: CW, h: sizeOf(g)};
+        y += sizeOf(g) + VGAP;
+      });
+    });
+  } else if (dir === "v") {
+    let y = PAD;
+    const rowY = {};
+    for (let lv = 1; lv <= maxLv; lv++) { rowY[lv] = y; y += Math.max(...cols[lv].map(sizeOf)) + GAP; }
+    const naturalW2 = Math.max(...Object.values(cross), 80) + PAD * 2;
+    const dagBoxEl2 = document.getElementById("dagBox");
+    const m2 = dagBoxEl2 && dagBoxEl2.clientWidth > 320 ? dagBoxEl2.clientWidth - 4 : 0;
+    W = Math.max(naturalW2, Math.min(m2 || naturalW2, 1240));
+    H = y - GAP + PAD;
+    Object.entries(cols).forEach(([lv, gs]) => {
+      let x = PAD + (W - PAD * 2 - cross[lv]) / 2;
+      gs.forEach(g => {
+        pos[g.key] = {x, y: rowY[lv], w: CW, h: sizeOf(g)};
+        x += CW + VGAP;
+      });
+    });
+  } else {
+    // 迂回（S 型）：层依次填入行，行宽超限则换行，行方向左右交替
+    // 行宽预算跟着容器实际宽度走，宽屏多放一层、窄屏自动折行，避免横向滚动
+    const gapX = 56, gapY = 54;
+    const dagBoxEl = document.getElementById("dagBox");
+    const measured = dagBoxEl ? dagBoxEl.clientWidth : 0;
+    const BUDGET = Math.max(300, (measured > 320 ? measured : Math.min(window.innerWidth - 680, 980)) - 56);
+    const rows = [];
+    let cur = [], w = 0;
+    for (let lv = 1; lv <= maxLv; lv++) {
+      const need = cur.length ? CW + gapX : CW;
+      if (cur.length && w + need > BUDGET) { rows.push(cur); cur = []; w = 0; }
+      cur.push(lv);
+      w = cur.length * CW + (cur.length - 1) * gapX;
+    }
+    if (cur.length) rows.push(cur);
+    const rowHs = rows.map(r => Math.max(...r.map(lv => cross[lv])));
+    const naturalW = Math.max(...rows.map(r => r.length * CW + (r.length - 1) * gapX), 80) + PAD * 2;
+    // 宽屏时把画布拉到容器宽，行内容已居中，避免整团卡片堆在左侧、右边大片留白
+    const targetW = measured > 320 ? measured - 4 : naturalW;
+    W = Math.max(naturalW, Math.min(targetW, 1240));
+    H = rowHs.reduce((s, h) => s + h, 0) + (rows.length - 1) * gapY + PAD * 2 + 30;
+    let y = PAD;
+    rows.forEach((row, ri) => {
+      const lr = ri % 2 === 0; // 偶数行从左到右，奇数行从右到左
+      const rowW = row.length * CW + (row.length - 1) * gapX;
+      let x = PAD + (W - PAD * 2 - rowW) / 2;
+      (lr ? row : [...row].reverse()).forEach(lv => {
+        layerBox[lv] = {x, y, w: CW, h: cross[lv], ri, lr};
+        layerIdx[lv] = row.indexOf(lv);
+        let cy = y;
+        cols[lv].forEach(g => { pos[g.key] = {x, y: cy, w: CW, h: sizeOf(g)}; cy += sizeOf(g) + VGAP; });
+        x += CW + gapX;
+      });
+      y += rowHs[ri] + gapY;
+    });
+  }
+
+  // ⑤ 组间连线（横向：右→左缘；纵向：底→顶缘；迂回：同行沿行向，跨行/不相邻经行间隙绕行）
+  const edges = Object.entries(pairs).map(([k, n]) => {
+    const [a, b] = k.split("|");
+    const pa = pos[a], pb = pos[b];
+    let d, lx, ly;
+    if (dir === "h") {
+      const x1 = pa.x + pa.w, y1 = pa.y + pa.h / 2, x2 = pb.x, y2 = pb.y + pb.h / 2;
+      const mx = (x1 + x2) / 2;
+      d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}`;
+      lx = (x1 + x2) / 2; ly = Math.min(y1, y2) - 8;
+    } else if (dir === "v") {
+      const x1 = pa.x + pa.w / 2, y1 = pa.y + pa.h, x2 = pb.x + pb.w / 2, y2 = pb.y;
+      const my = (y1 + y2) / 2;
+      d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2 - 6}`;
+      lx = (x1 + x2) / 2; ly = (y1 + y2) / 2;
+    } else {
+      const A = layerBox[glayer[a]], B = layerBox[glayer[b]];
+      const adjacent = A.ri === B.ri && layerIdx[glayer[b]] === layerIdx[glayer[a]] + 1;
+      if (adjacent) {
+        // 同行相邻：沿行方向水平连
+        const lr = A.lr;
+        const x1 = lr ? A.x + A.w : A.x, y1 = A.y + A.h / 2;
+        const x2 = lr ? B.x : B.x + B.w, y2 = B.y + B.h / 2;
+        const mx = (x1 + x2) / 2;
+        d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 + (lr ? -6 : 6)},${y2}`;
+        lx = mx; ly = Math.min(y1, y2) - 8;
+      } else {
+        // 跨行（向下绕）或同行不相邻（向上绕经行间隙）
+        const x1 = A.x + A.w / 2, x2 = B.x + B.w / 2;
+        let y1, y2, my;
+        if (A.ri !== B.ri) { y1 = A.y + A.h; y2 = B.y; my = (y1 + y2) / 2; }
+        else { y1 = A.y; y2 = B.y; my = Math.max(Math.min(y1, y2) - 34, 10); }
+        d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2 - 6}`;
+        lx = (x1 + x2) / 2; ly = my;
+      }
+    }
+    return `<path class="edge" data-from="${a}" data-to="${b}" d="${d}"
+      fill="none" stroke="#c9d2e0" stroke-width="1.6" marker-end="url(#arrG)" opacity=".6"/>` +
+      (n > 1 ? `<text x="${lx}" y="${ly}" text-anchor="middle" font-size="10.5" fill="#7a869f">×${n}</text>` : "");
+  });
+
+  // ⑥ 卡片（头部 + 任务行）
+  const rst = dynamicRunState();
+  const blkSet = blockedByFail(rst);
+  const cards = groups.map(g => {
+    const p = pos[g.key];
+    const days = g.ids.reduce((s, id) => s + (Number(byId[id].estimate_days) || 0), 0);
+    const nFail = g.ids.filter(id => rst.fail.has(id)).length;
+    const nBlk = g.ids.filter(id => blkSet.has(id)).length;
+    const nDone = g.ids.filter(id => rst.done.has(id)).length;
+    const border = nFail ? "#e0a3a0" : nBlk ? "#e3c58a" : "#e3e6ec";
+    const borderDash = nBlk && !nFail ? ' stroke-dasharray="6 4"' : "";
+    const stat = [nFail ? `未完成 ${nFail}` : "", nBlk ? `阻塞 ${nBlk}` : "", nDone ? `完成 ${nDone}` : ""].filter(Boolean).join(" · ");
+    const open = isOpen(g);
+    const name = g.name.length > 8 ? g.name.slice(0, 7) + "…" : g.name;
+    const rows = open ? g.ids.map((id, i) => {
+      const t = byId[id];
+      const crit = critSet.has(id);
+      const done = t.status === "done" || rst.done.has(id);
+      const bad = rst.fail.has(id);
+      const blk = blkSet.has(id) && !bad;
+      const dot = bad ? "#dc2626" : blk ? "#d8a13c" : done ? "#3a7d44" : rst.running.has(id) ? "#e0a80e" : "#cbd5e1";
+      const ry = p.y + HEADH + i * ROWH;
+      const tag = bad ? "未完成·" : blk ? "阻塞·" : "";
+      const label = `${id} ${t.title}`;
+      const maxLen = tag ? 16 : 24;
+      const trunc = label.length > maxLen ? label.slice(0, maxLen - 1) + "…" : label;
+      const fill = bad ? "rgba(220,38,38,.08)" : blk ? "rgba(216,161,60,.10)" : crit ? "rgba(214,69,65,.06)" : "transparent";
+      const ink = bad ? "#b23c37" : blk ? "#8a5a10" : crit ? "#b23c37" : "#3d4a61";
+      return `<g class="row" data-task="${id}" opacity="${done && !bad && !crit ? .5 : 1}">
+        <rect x="${p.x + 8}" y="${ry}" width="${p.w - 16}" height="${ROWH}" rx="4" fill="${fill}"/>
+        <circle cx="${p.x + 19}" cy="${ry + ROWH / 2}" r="3.5" fill="${dot}"/>
+        <text x="${p.x + 30}" y="${ry + ROWH / 2 + 4}" font-size="11" fill="${ink}">${esc(trunc)}</text>
+        <text x="${p.x + p.w - 14}" y="${ry + ROWH / 2 + 4}" text-anchor="end" font-size="10.5" fill="${bad ? "#c0392b" : blk ? "#a16207" : "#8994a7"}">${esc(tag + t.estimate_days)}d</text>
+      </g>`;
+    }).join("") : "";
+    return `<g class="node" data-batch="${g.key}">
+      <rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="#fff" stroke="${border}" stroke-width="1.2"${borderDash}/>
+      <rect x="${p.x}" y="${p.y}" width="5" height="${p.h}" rx="2.5" fill="${g.color}"/>
+      <g class="ghead" data-group="${g.key}" style="cursor:pointer">
+        <rect x="${p.x + 5}" y="${p.y}" width="${p.w - 5}" height="${HEADH}" fill="transparent"/>
+        <text x="${p.x + 14}" y="${p.y + 20}" font-size="11" fill="#9aa6ba">${open ? "▾" : "▸"}</text>
+        <text x="${p.x + 28}" y="${p.y + 20}" font-size="12.5" font-weight="600" fill="#2b3f66">${esc(name)}</text>
+        <text x="${p.x + p.w - 12}" y="${p.y + 20}" text-anchor="end" font-size="11" fill="${nFail ? "#c0392b" : nBlk ? "#a16207" : "#8994a7"}">${stat || `${g.ids.length} 任务 · ${days}d`}</text>
+      </g>
+      ${rows}
+    </g>`;
+  }).join("");
+
+  return `<svg class="dag" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+    <defs>
+      <marker id="arrG" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+        <path d="M0,0 L6,3 L0,6" fill="none" stroke="#9aa6ba" stroke-width="1.4"/></marker>
+    </defs>
+    ${edges.join("")}${cards}
+  </svg>`;
+}
+
 function renderDag(tasks, plan, byId, critSet) {
+  if (state.viewMode === "kind" || state.viewMode === "batch") {
+    const grouped = renderDagGrouped(tasks, plan, byId, critSet, state.viewMode);
+    if (grouped) return grouped;
+  }
   if (!tasks.length) return `<div class="empty">没有任务</div>`;
   // 层级：只按可执行任务的依赖算，被阻塞任务统一放最后一列
   const ids = tasks.map(t => t.task_id);
@@ -1850,6 +2611,24 @@ function renderDag(tasks, plan, byId, critSet) {
 
   const cols = {};
   ids.forEach(id => (cols[level[id]] = cols[level[id]] || []).push(id));
+
+  // 列内重心排序：按依赖方的行位置排，减少连线交叉
+  const rowOf = {};
+  Object.keys(cols).sort((a, b) => a - b).forEach(lv => cols[lv].forEach((id, i) => { if (rowOf[id] == null) rowOf[id] = i; }));
+  const depsOf = {};
+  tasks.forEach(t => depsOf[t.task_id] = (t.depends_on || []).filter(d => byId[d] && !blockedSet.has(d)));
+  for (let pass = 0; pass < 2; pass++) {
+    Object.keys(cols).sort((a, b) => a - b).forEach(lv => {
+      cols[lv].sort((x, y) => {
+        const dx = depsOf[x].map(d => rowOf[d]).filter(v => v != null);
+        const dy = depsOf[y].map(d => rowOf[d]).filter(v => v != null);
+        return (dx.length ? dx.reduce((s, v) => s + v, 0) / dx.length : rowOf[x])
+             - (dy.length ? dy.reduce((s, v) => s + v, 0) / dy.length : rowOf[y]);
+      });
+      cols[lv].forEach((id, i) => rowOf[id] = i);
+    });
+  }
+
   const NW = 190, NH = 62, GX = 96, GY = 22, PAD = 30;
   const maxRows = Math.max(...Object.values(cols).map(c => c.length), 1);
   const width = PAD * 2 + Object.keys(cols).length * (NW + GX) - GX;
@@ -1861,43 +2640,81 @@ function renderDag(tasks, plan, byId, critSet) {
     });
   });
 
-  const edges = [];
+  // 传递约简：若存在 d⇒…⇒t 的间接路径，则丢弃直接边 d→t（线少一半，图才清楚）
+  const reaches = (from, to) => {
+    const seen = new Set([from]);
+    const stack = [...depsOf[from]];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === to) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      (depsOf[cur] || []).forEach(d => stack.push(d));
+    }
+    return false;
+  };
+  let kept = [];
   tasks.forEach(t => (t.depends_on || []).forEach(d => {
     if (!pos[d] || !pos[t.task_id]) return;
-    const a = pos[d], b = pos[t.task_id];
-    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2;
-    const crit = critSet.has(t.task_id) && critSet.has(d);
-    const mx = (x1 + x2) / 2;
-    edges.push(`<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
-      fill="none" stroke="${crit ? "#d64541" : "#e3e6ec"}" stroke-width="${crit ? 2 : 1.2}"
-      marker-end="url(#${crit ? "arrR" : "arr"})" opacity="${crit ? .95 : .7}"/>`);
+    const redundant = depsOf[d].filter(x => x !== t.task_id).some(x => reaches(x, t.task_id));
+    if (!redundant) kept.push([d, t.task_id]);
   }));
+  if (state.edgeMode === "crit") {
+    const only = kept.filter(([d, t]) => critSet.has(d) && critSet.has(t));
+    if (only.length) kept = only;
+  }
+
+  // 入边在目标左侧上下错开，避免箭头叠在同一点
+  const inCnt = {}, slot = {};
+  kept.forEach(([, to]) => inCnt[to] = (inCnt[to] || 0) + 1);
+  const edges = kept.map(([d, target]) => {
+    const a = pos[d], b = pos[target];
+    const n = inCnt[target];
+    const k = (slot[target] = slot[target] == null ? 0 : slot[target] + 1);
+    const spread = n > 1 ? ((k / (n - 1)) - .5) * 26 : 0;
+    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2 + spread;
+    const crit = critSet.has(target) && critSet.has(d);
+    const mx = (x1 + x2) / 2;
+    return `<path class="edge" data-from="${d}" data-to="${target}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}"
+      fill="none" stroke="${crit ? "#d64541" : "#e4e8ef"}" stroke-width="${crit ? 2 : 1.1}"
+      marker-end="url(#${crit ? "arrR" : "arr"})" opacity="${crit ? .95 : .42}"/>`;
+  });
 
   const impact = requirementImpact();
+  const heat = dagHeatData(tasks);
+  const rst = dynamicRunState();
+  const blkRun = blockedByFail(rst);
   const nodes = tasks.map(t => {
     const p = pos[t.task_id];
     if (!p) return "";
     const color = KIND_COLOR[t.kind] || "#888";
     const blocked = t.status === "pending" || blockedSet.has(t.task_id);
-    const done = t.status === "done";
+    const done = t.status === "done" || rst.done.has(t.task_id);
+    const failed = rst.fail.has(t.task_id);
+    const blockedRun = blkRun.has(t.task_id);
     const direct = impact?.direct.has(t.task_id);
     const downstream = impact?.downstream.has(t.task_id);
     const impactOn = !!state.impactReqId;
-    const stroke = blocked ? "#d8a13c"
+    const hf = heatNodeFill(heat, t.task_id);
+    const stroke = failed ? "#dc2626"
+      : blockedRun ? "#d8a13c"
+      : blocked ? "#d8a13c"
       : (impactOn && direct ? "#0f766e"
       : (impactOn && downstream ? "#7c3aed"
       : (critSet.has(t.task_id) ? "#d64541" : "#e3e6ec")));
-    const strokeWidth = blocked || critSet.has(t.task_id) ? 1.8 : (impactOn && (direct || downstream) ? 2.2 : 1.2);
-    const dash = blocked ? 'stroke-dasharray="5 3"' : "";
+    const strokeWidth = failed || blockedRun || blocked || critSet.has(t.task_id) ? 1.8 : (impactOn && (direct || downstream) ? 2.2 : 1.2);
+    const dash = failed ? 'stroke-dasharray="2 2"' : (blocked || blockedRun ? 'stroke-dasharray="5 3"' : "");
     const title = t.title.length > 13 ? t.title.slice(0, 12) + "…" : t.title;
     const badge = direct ? `<circle cx="${p.x + NW - 12}" cy="${p.y + 12}" r="4.5" fill="#0f9d8f"><title>需求直接关联</title></circle>` : "";
-    return `<g class="node" data-task="${t.task_id}" opacity="${done ? .55 : 1}">
-      <rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="#fff" stroke="${stroke}" ${dash} stroke-width="${strokeWidth}"/>
+    const runTag = failed ? `<text x="${p.x + NW - 12}" y="${p.y + 19}" text-anchor="end" font-size="10.5" fill="#c0392b" font-weight="600">未完成</text>`
+      : blockedRun ? `<text x="${p.x + NW - 12}" y="${p.y + 19}" text-anchor="end" font-size="10.5" fill="#a16207">阻塞</text>` : "";
+    return `<g class="node" data-task="${t.task_id}" opacity="${done && !heat && !failed ? .5 : 1}">
+      <rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="${hf.fill}" stroke="${stroke}" ${dash} stroke-width="${strokeWidth}"/>
       <rect x="${p.x}" y="${p.y}" width="4" height="${NH}" rx="2" fill="${color}"/>
-      <text x="${p.x + 14}" y="${p.y + 19}" font-size="12" fill="#8994a7" font-family="monospace">${esc(t.task_id)} · ${KIND_ZH[t.kind] || t.kind}</text>
-      <text x="${p.x + 14}" y="${p.y + 40}" font-size="14" fill="#1a1e24">${esc(title)}</text>
-      <text x="${p.x + 14}" y="${p.y + NH - 9}" font-size="11.5" text-anchor="start" fill="#8994a7">${esc(t.estimate_days)}d · ${esc(t.suggested_role)}${downstream ? " · 被依赖" : ""}</text>
-      ${badge}
+      <text x="${p.x + 14}" y="${p.y + 19}" font-size="12" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}" font-family="monospace">${esc(t.task_id)} · ${KIND_ZH[t.kind] || t.kind}</text>
+      <text x="${p.x + 14}" y="${p.y + 40}" font-size="14" fill="${hf.text}">${esc(title)}</text>
+      <text x="${p.x + 14}" y="${p.y + NH - 9}" font-size="11.5" text-anchor="start" fill="${hf.text === "#fff" ? "rgba(255,255,255,.85)" : "#8994a7"}">${esc(t.estimate_days)}d · ${esc(t.suggested_role)}${downstream ? " · 被依赖" : ""}</text>
+      ${badge}${runTag}
     </g>`;
   }).join("");
 
@@ -1919,8 +2736,13 @@ function showTaskDetail(id) {
   const refs = (t.source_refs || []).map(r =>
     `<div><span class="tag">${esc(r.req_id)}</span> <span class="src">${esc(r.section)}${r.line ? " · L" + r.line : ""}</span><br><span class="src">「${esc(r.quote || "")}」</span></div>`
   ).join("") || `<span class="tag pending">无出处</span>`;
-  box.style.display = "block";
+  const ds = downstreamSet(id);
+  const dsList = [...ds];
+  const impactHtml = ds.size
+    ? `<b style="color:#b45309">${ds.size}</b> 个下游任务要等它（不完成则全部阻塞）：<span class="src">${dsList.slice(0, 8).join("、")}${ds.size > 8 ? " 等" : ""}</span>`
+    : `<span class="src">叶子任务，无下游依赖</span>`;
   box.innerHTML = `
+    <button class="dw-close" id="dwCloseBtn" type="button" title="关闭">×</button>
     <h4>${esc(t.task_id)} ${esc(t.title)}<span class="sub">${KIND_ZH[t.kind]} · ${esc(t.suggested_role)} · ${t.estimate_days} 人日 · <span class="tag ${t.priority[1] === "0" ? "p0" : t.priority[1] === "1" ? "p1" : "p2"}">${t.priority}</span></span></h4>
     <div class="kv">
       <div class="k">模块</div><div>${esc(t.module)}</div>
@@ -1928,18 +2750,37 @@ function showTaskDetail(id) {
       <div class="k">交付物</div><div>${esc(t.deliverable || "—")}</div>
       <div class="k">验收标准</div><div>${(t.acceptance_criteria || []).map(c => "· " + esc(c)).join("<br>") || "—"}</div>
       <div class="k">依赖</div><div>${(t.depends_on || []).join(", ") || "无"}</div>
+      <div class="k">影响面</div><div>${impactHtml}<div style="margin-top:7px"><button class="mini-btn" id="failThisBtn" data-id="${esc(id)}">模拟它未完成 → 自动重排</button></div></div>
       <div class="k">出处</div><div>${refs}</div>
       <div class="k">状态</div><div><span class="tag ${t.status}">${STATUS_ZH[t.status] || t.status}</span> ${esc(t.pending_reason || "")}</div>
     </div>`;
-  box.scrollIntoView({behavior: "smooth", block: "nearest"});
+  const fb = box.querySelector("#failThisBtn");
+  if (fb) fb.onclick = () => { closeTaskDetail(); injectFailAndReplan(fb.dataset.id); };
+  const cb = box.querySelector("#dwCloseBtn");
+  if (cb) cb.onclick = closeTaskDetail;
+  box.classList.add("open");
+  const mask = $("#drawerMask");
+  if (mask) mask.classList.add("on");
+}
+
+function closeTaskDetail() {
+  const box = $("#taskDetail");
+  if (box) box.classList.remove("open");
+  const mask = $("#drawerMask");
+  if (mask) mask.classList.remove("on");
 }
 
 function renderPlanDiff(diff) {
   const box = $("#planDiffBox");
   if (!box || !diff) return;
+  const p = state.plan || {};
+  const sup = p.supersedes || {};
+  const verLine = (p.version || 1) > 1
+    ? `<li class="ver-line">版本 v${sup.version || "?"} → <b>v${p.version}</b>：v${sup.version || "?"}（${esc(sup.plan_id || "旧计划")}）已冻结不可变，执行数据仍可回溯对比</li>`
+    : "";
   box.innerHTML = `<div class="card">
     <h4>计划版本差异<span class="sub">与上一版对比：人工审核或换策略后变了什么</span></h4>
-    <ul class="plain">${diff.map(d => `<li>${esc(d)}</li>`).join("")}</ul></div>`;
+    <ul class="plain">${verLine}${diff.map(d => `<li>${esc(d)}</li>`).join("")}</ul></div>`;
 }
 
 /* ---------------- 运行记录与复盘 ---------------- */
@@ -1948,6 +2789,7 @@ let lastDraftRunId = "", draftReceivedAt = 0, lastReview = null;
 async function loadRuns() {
   const sel = $("#runSelect");
   if (!sel) return;
+  loadSavedExecOutput();
   const params = state.project ? "?project_id=" + encodeURIComponent(state.project.id) : "";
   try {
     const data = await api("/api/runs" + params);
@@ -1962,6 +2804,27 @@ async function loadRuns() {
         esc(when + " · " + label + " · " + dur + " · " + (r.template || "")) + "</option>";
     }).join("");
   } catch (e) { /* 列表失败不影响主流程 */ }
+}
+
+async function loadSavedExecOutput() {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  const currentResult = state.execResult;
+  const params = new URLSearchParams({id: projectId, name: "manifest.json"});
+  try {
+    const manifest = await api("/api/build-file?" + params);
+    if (!Array.isArray(manifest.files)) return;
+    if (["web", "miniprogram"].includes(manifest.kind) && !manifest.files.includes("index.html")) {
+      params.set("name", "index.html");
+      const entry = await fetch(API_BASE + "/api/build-file?" + params);
+      if (entry.ok) manifest.files.unshift("index.html");
+    }
+    if (state.project?.id === projectId && state.execResult === currentResult) {
+      renderExecOutput({...manifest, project_id: projectId});
+    }
+  } catch (error) {
+    // 新项目尚无构建清单，继续保留当前执行结果。
+  }
 }
 
 function renderRunMetrics(review) {
@@ -1986,15 +2849,317 @@ function renderRunMetrics(review) {
     "<div class=\"metric wide\"><span>偏差结论</span><b>" + esc(dev.note || "—") + "</b></div>";
 }
 
+/* ---------------- M3 可视化：Span 瀑布 / 甘特双条 / DAG 热力 ---------------- */
+const STAGE_COLOR = {idea:"#7c5cff", converge:"#5b8def", discussion:"#5b8def", parse:"#0f9d8f", decompose:"#2f6fed", quality:"#8a6d3b", orchestrate:"#c2761b", execute:"#3a7d44", replan:"#d64541", chat:"#0f9d8f"};
+const STAGE_ZH = {idea:"想法生成", converge:"二轮收敛", discussion:"多体讨论", parse:"规格解析", decompose:"任务分解", quality:"质量校验", orchestrate:"任务编排", execute:"执行推进", replan:"动态重排", chat:"项目问答"};
+const ACTOR_ZH = {system:"系统", human:"人工", "spec-parser":"解析器", "pm-agent":"PM", orchestrator:"编排器", executor:"执行器", quality:"质检"};
+
+function fmtDur(ms) {
+  ms = Number(ms) || 0;
+  if (ms >= 60000) return (ms / 60000).toFixed(1) + "分";
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + "s";
+  return Math.max(1, Math.round(ms)) + "ms";
+}
+
+function renderRunViz(data) {
+  const box = $("#runViz");
+  if (!box) return;
+  const evs = data.events || [];
+  if (!evs.length) { box.innerHTML = "<div class=\"hint\">这条记录没有事件，无法渲染可视化。</div>"; return; }
+  box.innerHTML = buildWaterfall(evs) + buildGantt(data.plan_detail, data.tasks_detail, evs);
+}
+
+/* --- Span 瀑布图：stage.start/end 配对成区间，深度=嵌套层数，闸门=竖线 --- */
+function buildWaterfall(events) {
+  const t0 = Date.parse((events[0] || {}).ts || "");
+  if (isNaN(t0)) return `<div class="viz-card"><h5>阶段瀑布图</h5><div class="viz-hint">事件缺少时间戳，无法渲染。</div></div>`;
+  const open = new Map(), spans = [], stack = [], lastStart = new Map(), gates = [];
+  let endTs = t0;
+  for (const e of events) {
+    const ts = Date.parse(e.ts || "");
+    if (isNaN(ts)) continue;
+    endTs = Math.max(endTs, ts);
+    const key = e.span_id || e.stage || "";
+    if (e.type === "stage.start") {
+      const item = {start: ts, stage: e.stage || "", actor: e.actor || "", depth: stack.length, key};
+      open.set(key, item);
+      stack.push(key);
+      lastStart.set(e.stage, key);
+    } else if (e.type === "stage.end") {
+      const k = e.span_id || lastStart.get(e.stage) || e.stage;
+      const item = open.get(k);
+      if (item) {
+        item.end = ts;
+        item.status = e.status || "ok";
+        spans.push(item);
+        open.delete(k);
+      }
+      const si = stack.lastIndexOf(k);
+      if (si >= 0) stack.splice(si, 1);
+    } else if (e.type === "gate.pass") {
+      gates.push({ts, label: (e.data || {}).gate || "闸门"});
+    } else if (e.type === "replan.done") {
+      gates.push({ts, label: "重排", replan: true});
+    }
+  }
+  for (const item of open.values()) { item.end = endTs; item.status = "running"; spans.push(item); }
+  spans.sort((a, b) => a.start - b.start || a.depth - b.depth);
+  if (!spans.length) return `<div class="viz-card"><h5>阶段瀑布图</h5><div class="viz-hint">这条运行没有 Span 区间（可能只有人工事件）。</div></div>`;
+
+  const total = Math.max(1, endTs - t0);
+  const LW = 150, PW = 560, ROW = 24, TOP = 26, W = LW + PW + 14;
+  const H = TOP + spans.length * ROW + 10;
+  const x = ts => LW + Math.max(0, (ts - t0) / total) * PW;
+  const ticks = [0, .25, .5, .75, 1].map(r =>
+    `<line x1="${LW + r * PW}" y1="${TOP - 6}" x2="${LW + r * PW}" y2="${H - 6}" stroke="#eef1f6"/>
+     <text x="${LW + r * PW}" y="${TOP - 10}" font-size="10" text-anchor="${r ? "middle" : "start"}" fill="#8994a7">${fmtDur(total * r)}</text>`).join("");
+  const gateMarks = gates.map(g => {
+    const gx = x(g.ts);
+    return `<line x1="${gx}" y1="${TOP - 4}" x2="${gx}" y2="${H - 6}" stroke="${g.replan ? "#d64541" : "#b45309"}" stroke-dasharray="3 3" opacity=".7"/>
+      <text x="${gx + 3}" y="${TOP - 4}" font-size="9.5" fill="${g.replan ? "#d64541" : "#b45309"}">${esc(g.label)}</text>`;
+  }).join("");
+  const rows = spans.map((s, i) => {
+    const y = TOP + i * ROW + 4;
+    const bx = x(s.start), bw = Math.max(3, x(s.end) - bx);
+    const color = STAGE_COLOR[s.stage] || "#64748b";
+    const label = (STAGE_ZH[s.stage] || s.stage || "?") + " · " + (ACTOR_ZH[s.actor] || s.actor || "");
+    const indent = "│ ".repeat(Math.min(s.depth, 3));
+    const err = s.status === "error";
+    const run = s.status === "running";
+    return `<text x="${LW - 8}" y="${y + 11}" font-size="10.5" text-anchor="end" fill="${err ? "#a33d3d" : "#3c4a63"}" font-family="monospace">${esc((indent + label).slice(0, 22))}</text>
+      <rect x="${bx}" y="${y}" width="${bw}" height="14" rx="3" fill="${color}" opacity="${run ? .55 : .92}" ${err ? `stroke="#dc2626" stroke-width="1.5"` : ""}>
+        <title>${esc(label)}　${fmtDur(bw / PW * total)}${err ? "　异常" : ""}${run ? "　未结束" : ""}</title>
+      </rect>
+      <text x="${bx + bw + 4}" y="${y + 11}" font-size="9.5" fill="#8994a7">${fmtDur(bw / PW * total)}</text>`;
+  }).join("");
+  return `<div class="viz-card"><h5>阶段瀑布图<span class="sub">Span 区间按真实时间轴展开；缩进 = 嵌套层级；虚线 = 人工闸门 / 重排</span></h5>
+    <div class="viz-scroll"><svg class="wf" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      ${ticks}${gateMarks}${rows}
+    </svg></div></div>`;
+}
+
+/* --- 甘特双条：每个批次上条=计划窗口（人日口径），下条=实际窗口（事件时间口径） --- */
+function buildGantt(planDetail, tasksDetail, events) {
+  const tasks = tasksDetail || [];
+  const byId = Object.fromEntries(tasks.map(t => [t.task_id, t]));
+  const batches = (planDetail && planDetail.batches) || [];
+  if (!batches.length) {
+    return `<div class="viz-card"><h5>计划 vs 实际 · 甘特双条</h5><div class="viz-hint">这条运行没有计划产物（可能只走了想法→规格），无法渲染甘特。</div></div>`;
+  }
+  // 计划窗口：批次宽度 = 批内最大人日（并行任务共用窗口），起点 = 前序批次宽度之和
+  const planWins = [];
+  let acc = 0;
+  for (const b of batches) {
+    const ids = b.task_ids || [];
+    const width = Math.max(0.5, ...ids.map(id => Number((byId[id] || {}).estimate_days) || 1));
+    planWins.push({index: b.batch_index, ids, start: acc, width});
+    acc += width;
+  }
+  const planTotal = acc || 1;
+  // 实际窗口：task.start → task.done/fail，按批次聚合
+  const stMap = new Map(), enMap = new Map();
+  for (const e of events) {
+    const d = e.data || {};
+    if (!d.task_id) continue;
+    const ts = Date.parse(e.ts || "");
+    if (isNaN(ts)) continue;
+    if (e.type === "task.start") stMap.set(d.task_id, {ts, batch: d.batch});
+    if (e.type === "task.done" || e.type === "task.fail") enMap.set(d.task_id, {ts, fail: e.type === "task.fail"});
+  }
+  const actByBatch = new Map();
+  for (const [tid, s] of stMap) {
+    const en = enMap.get(tid);
+    const slot = actByBatch.get(s.batch) || {start: Infinity, end: 0, tasks: []};
+    slot.start = Math.min(slot.start, s.ts);
+    if (en) { slot.end = Math.max(slot.end, en.ts); slot.tasks.push({tid, fail: en.fail, start: s.ts, end: en.ts}); }
+    else slot.tasks.push({tid, pending: true, start: s.ts});
+    actByBatch.set(s.batch, slot);
+  }
+  const actList = [...actByBatch.entries()].filter(([, w]) => w.end > w.start).sort((a, b) => a[0] - b[0]);
+  const actStart = actList.length ? actList[0][1].start : 0;
+  const actTotal = actList.length ? actList[actList.length - 1][1].end - actStart : 0;
+
+  const LW = 150, PW = 560, W = LW + PW + 14;
+  const BAR = 15, GAP = 8, ROW = BAR * 2 + GAP + 12, TOP = 30;
+  const hasAct = actTotal > 0;
+  const H = TOP + planWins.length * ROW + (hasAct ? 30 : 12);
+  const rows = planWins.map((w, i) => {
+    const y1 = TOP + i * ROW, y2 = y1 + BAR + 4;
+    // 计划条：段宽按人日占比
+    const px = LW + (w.start / planTotal) * PW;
+    const pw = Math.max(4, (w.width / planTotal) * PW);
+    const sum = w.ids.reduce((s, id) => s + (Number((byId[id] || {}).estimate_days) || 1), 0) || 1;
+    let cx = px;
+    const planSegs = w.ids.map(id => {
+      const t = byId[id] || {};
+      const sw = Math.max(2, ((Number(t.estimate_days) || 1) / sum) * pw);
+      const seg = `<rect x="${cx}" y="${y1}" width="${sw - 1}" height="${BAR}" rx="2.5" fill="${KIND_COLOR[t.kind] || "#94a3b8"}" opacity=".85">
+          <title>计划 · ${esc(id)} ${esc(t.title || "")}　${esc(t.estimate_days || "?")} 人日</title></rect>`;
+      cx += sw;
+      return seg;
+    }).join("");
+    // 实际条：有事件才画；段宽均分（同批并行），失败段红色
+    const aw = actByBatch.get(w.index);
+    let actSegs = "", actNote = "";
+    if (aw && aw.end > aw.start) {
+      const ax = LW + ((aw.start - actStart) / actTotal) * PW;
+      const awd = Math.max(4, ((aw.end - aw.start) / actTotal) * PW);
+      const segW = Math.max(3, awd / Math.max(1, aw.tasks.length));
+      let ax2 = ax;
+      actSegs = aw.tasks.map(tk => {
+        const t = byId[tk.tid] || {};
+        const seg = `<rect x="${ax2}" y="${y2}" width="${Math.max(2, segW - 1)}" height="${BAR}" rx="2.5" fill="${tk.fail ? "#dc2626" : tk.pending ? "#cbd5e1" : KIND_COLOR[t.kind] || "#3a7d44"}" opacity="${tk.fail ? 1 : .9}">
+            <title>实际 · ${esc(tk.tid)} ${esc(t.title || "")}　${tk.fail ? "失败" : tk.pending ? "未结束" : fmtDur(tk.end - tk.start)}</title></rect>`;
+        ax2 += segW;
+        return seg;
+      }).join("");
+      actNote = `<text x="${ax + awd + 5}" y="${y2 + BAR - 3}" font-size="9.5" fill="#8994a7">实际 ${fmtDur(aw.end - aw.start)}</text>`;
+    }
+    return `<text x="${LW - 8}" y="${y1 + BAR / 2 + 4}" font-size="10.5" text-anchor="end" fill="#3c4a63">第 ${w.index} 批 · ${w.ids.length} 任务</text>
+      <text x="${LW - 8}" y="${y2 + BAR / 2 + 3}" font-size="9.5" text-anchor="end" fill="#8994a7">计划 / 实际</text>
+      ${planSegs}<rect x="${px}" y="${y1}" width="${pw}" height="${BAR}" rx="3" fill="none" stroke="#d9e0ec"/>
+      ${actSegs}${actNote}`;
+  }).join("");
+  const axis = hasAct
+    ? `<text x="${LW}" y="${H - 6}" font-size="10" fill="#8994a7">下条时间轴：0 → 实际总窗口 ${fmtDur(actTotal)}（与上条人日口径不同，只对比形状与顺序）</text>`
+    : `<text x="${LW}" y="${H - 6}" font-size="10" fill="#8994a7">这条运行没有执行事件（task.start/done），下条留空；上条为计划口径（人日）。</text>`;
+  return `<div class="viz-card"><h5>计划 vs 实际 · 甘特双条<span class="sub">每批两条：上=计划窗口（段宽∝人日），下=真实执行（失败标红）</span></h5>
+    <div class="viz-scroll"><svg class="gantt" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      ${rows}${axis}
+    </svg></div>
+    <div class="legend">${Object.entries(KIND_ZH).map(([k, v]) => `<span><i style="background:${KIND_COLOR[k]}"></i>${v}</span>`).join("")}<span><i style="background:#dc2626"></i>失败</span><span><i style="background:#cbd5e1"></i>未结束</span></div></div>`;
+}
+
+/* --- DAG 热力：effort=人日梯度，downstream=被依赖数梯度，run=执行状态离散色 --- */
+function heatColor(v, max) {
+  const t = max > 0 ? Math.min(1, v / max) : 0;
+  const lerp = (a, b, r) => Math.round(a + (b - a) * r);
+  const mix = (c1, c2, r) => `rgb(${lerp(c1[0], c2[0], r)},${lerp(c1[1], c2[1], r)},${lerp(c1[2], c2[2], r)})`;
+  return t < .5 ? mix([241, 245, 249], [252, 211, 77], t * 2) : mix([252, 211, 77], [220, 38, 38], (t - .5) * 2);
+}
+
+function dagHeatData(tasks) {
+  const mode = state.heatMode || "off";
+  if (mode === "off") return null;
+  if (mode === "effort") {
+    const vals = {};
+    let max = 0;
+    tasks.forEach(t => { vals[t.task_id] = Number(t.estimate_days) || .5; max = Math.max(max, vals[t.task_id]); });
+    return {mode, title: "工作量（人日）", vals, max, discrete: false};
+  }
+  if (mode === "downstream") {
+    const vals = {};
+    let max = 0;
+    tasks.forEach(t => { vals[t.task_id] = 0; });
+    tasks.forEach(t => (t.depends_on || []).forEach(d => { if (vals[d] != null) vals[d]++; }));
+    Object.values(vals).forEach(v => { max = Math.max(max, v); });
+    return {mode, title: "被依赖数（下游影响面）", vals, max, discrete: false};
+  }
+  // run：来自当前运行的事件缓存
+  const evs = state.runEventsCache || [];
+  if (!evs.length) return null;
+  const failed = new Set(), retried = new Set(), done = new Set(), started = new Set();
+  for (const e of evs) {
+    const tid = (e.data || {}).task_id;
+    if (!tid) continue;
+    if (e.type === "task.fail") failed.add(tid);
+    if (e.type === "task.retry") retried.add(tid);
+    if (e.type === "task.done") done.add(tid);
+    if (e.type === "task.start") started.add(tid);
+  }
+  return {mode: "run", title: "执行状态", discrete: true, failed, retried, done, started};
+}
+
+function heatNodeFill(heat, tid) {
+  if (!heat) return {fill: "#fff", text: "#1a1e24"};
+  if (heat.discrete) {
+    if (heat.failed.has(tid)) return {fill: "#dc2626", text: "#fff"};
+    if (heat.retried.has(tid)) return {fill: "#f59e0b", text: "#fff"};
+    if (heat.done.has(tid)) return {fill: "#d1e7dd", text: "#1a1e24"};
+    if (heat.started.has(tid)) return {fill: "#fef3c7", text: "#1a1e24"};
+    return {fill: "#f1f5f9", text: "#1a1e24"};
+  }
+  const v = heat.vals[tid] || 0;
+  return {fill: heatColor(v, heat.max), text: v / (heat.max || 1) > .55 ? "#fff" : "#1a1e24"};
+}
+
+function heatLegend(heat) {
+  if (!heat) return `<span style="color:#a4acba">热力关闭</span>`;
+  if (heat.discrete) {
+    return `<span><i style="background:#dc2626"></i>失败</span><span><i style="background:#f59e0b"></i>返工过</span><span><i style="background:#d1e7dd"></i>已完成</span><span><i style="background:#fef3c7"></i>执行中</span><span><i style="background:#f1f5f9"></i>未执行</span>`;
+  }
+  return `<span>${esc(heat.title)}</span><span class="bar"></span><span>0 → ${heat.max}</span>`;
+}
+
+async function setHeatMode(mode) {
+  if (mode === "run" && !(state.runEventsCache || []).length) {
+    if (!state.runId) {
+      logEvent("warn", "heat", "跳过", "本次会话还没有运行记录：先「演练推进」或「注入失败→动态重排」，再看重叠热力");
+      mode = "off";
+    } else {
+      try {
+        const data = await api("/api/run?id=" + encodeURIComponent(state.runId));
+        state.runEventsCache = data.events || [];
+      } catch (e) {
+        logEvent("error", "heat", "失败", e.message);
+        mode = "off";
+      }
+    }
+  }
+  state.heatMode = mode;
+  renderDagOnly();
+}
+
+function renderDagOnly() {
+  const box = $("#dagBox");
+  if (!box || !state.plan) return;
+  const byId = Object.fromEntries(state.tasks.map(t => [t.task_id, t]));
+  const heat = dagHeatData(state.tasks);
+  box.innerHTML = renderDag(state.tasks, state.plan, byId, new Set(state.plan.critical_path || []));
+  const leg = $("#heatLegendBox");
+  if (leg) leg.innerHTML = heatLegend(heat);
+  box.querySelectorAll("[data-task]").forEach(el => el.onclick = () => showTaskDetail(el.dataset.task));
+  // 分组卡片：点头部展开/收起任务明细
+  box.querySelectorAll("[data-group]").forEach(el => el.onclick = () => {
+    const k = el.dataset.group;
+    if (state.expandedGroups[k]) delete state.expandedGroups[k]; else state.expandedGroups[k] = true;
+    renderDagOnly();
+  });
+  // 悬停卡片/节点：只亮与它直接相连的边和邻接对象，其余压暗（解决线多看不清）
+  const dag = box.querySelector("svg.dag");
+  if (dag) {
+    dag.querySelectorAll(".node").forEach(n => {
+      n.addEventListener("pointerenter", () => {
+        dag.classList.add("focusing");
+        n.classList.add("hl");
+        const id = n.dataset.task || n.dataset.batch;
+        if (!id) return;
+        dag.querySelectorAll(`.edge[data-from="${id}"],.edge[data-to="${id}"]`).forEach(e => {
+          e.classList.add("hl");
+          const other = e.dataset.from === id ? e.dataset.to : e.dataset.from;
+          const on = dag.querySelector(`.node[data-task="${other}"],.node[data-batch="${other}"]`);
+          if (on) on.classList.add("hl");
+        });
+      });
+      n.addEventListener("pointerleave", () => {
+        dag.classList.remove("focusing");
+        dag.querySelectorAll(".hl").forEach(x => x.classList.remove("hl"));
+      });
+    });
+  }
+}
+
 async function openRunReview(runId) {
   const sel = $("#runSelect");
   const id = runId || (sel && sel.value);
   if (!id) { logEvent("warn", "review", "跳过", "先选一条运行记录"); return; }
   try {
-    const data = await api("/api/review?id=" + encodeURIComponent(id));
+    // /api/run = /api/review + 事件流 + 计划/任务产物明细（甘特双条与热力的数据源）
+    const data = await api("/api/run?id=" + encodeURIComponent(id));
     if (!data.ok) { logEvent("error", "review", "失败", data.error || "运行记录不存在"); return; }
     lastReview = data;
     renderRunMetrics(data);
+    renderRunViz(data);
     const pre = $("#runReport");
     pre.textContent = data.markdown || "";
     pre.hidden = false;
@@ -2010,7 +3175,7 @@ async function replayRun() {
     const data = await api("/api/run?id=" + encodeURIComponent(id));
     const evs = data.events || [];
     if (!evs.length) { logEvent("warn", "replay", "跳过", "这条记录没有事件"); return; }
-    $("#logbar").classList.remove("collapsed");
+    setLogExpanded(true);
     switchTab("plan");
     logEvent("info", "replay", "回放", "开始回放 " + id + "：共 " + evs.length + " 条事件");
     evs.forEach((e, i) => setTimeout(() => {
@@ -2048,43 +3213,174 @@ async function simulateRun() {
   const data = await api("/api/simulate", payload);
   const evs = data.events || [];
   state.simDone = {};
+  state.failIds = []; state.doneIds = [];
   evs.forEach((e, i) => {
     setTimeout(() => {
       if (e.event_type === "start") e.event_type = "info";
-      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : "info", "run", e.task_id || "task", e.message);
+      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : e.event_type === "block" ? "warn" : "info", "run", e.task_id || "task", e.message);
       if (e.event_type === "done") {
         state.simDone[e.task_id] = true;
+        state.doneIds = [...new Set([...(state.doneIds || []), e.task_id])];
         markChipDone(e.task_id);
       }
+      if (e.event_type === "fail") state.failIds = [...new Set([...(state.failIds || []), e.task_id])];
+      if (e.event_type === "block") state.blockNote = [...new Set([...(state.blockNote || []), e.task_id])];
     }, i * 45);
   });
-  if (data.run_id) { state.runId = data.run_id; setTimeout(loadRuns, 800); }
+  // 事件放完再刷新图：完成变绿、失败变红、下游转阻塞
+  setTimeout(() => { if (state.plan) renderPlan(); }, evs.length * 45 + 200);
+  if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; setTimeout(loadRuns, 800); }
 }
 
-async function injectFailAndReplan() {
+/* ---------------- 真实执行 ---------------- */
+function updateExecuteControls() {
+  const button = $("#execBtn");
+  if (button) {
+    button.disabled = state.busy;
+    button.textContent = state.executing ? "正在生成代码…" : "真实执行 · 生成代码";
+  }
+  const status = $("#execStatus");
+  if (status) status.textContent = state.execStatus || "";
+}
+
+async function executeRun() {
+  if (state.busy) return;
+  if (!state.plan || !state.tasks?.length) {
+    state.execStatus = "请先生成包含任务的编排计划。";
+    updateExecuteControls();
+    return;
+  }
+  state.executing = true;
+  state.execStatus = "正在按批次生成代码。使用在线模型时，每个任务可能需要几十秒。";
+  setBusy(true);
+  setLogExpanded(true);
+  logEvent("info", "exec", "启动", "真实执行已开始：按编排计划逐任务生成代码文件（LLM 模式约每任务 20-40 秒，请耐心等待；离线模板模式秒出）");
+  try {
+    const projectId = state.project?.id;
+    const previous = state.execResult;
+    const payload = {
+      spec: state.spec,
+      spec_text: ($("#specText") ? $("#specText").value : "") || "",
+      tasks: state.tasks, plan: state.plan,
+      done_task_ids: projectId && previous?.project_id === projectId && previous.tasks === state.tasks
+        ? previous.done_task_ids : [],
+      max_tasks: 12,
+    };
+    if (state.project && state.project.id) payload.project_id = state.project.id;
+    if (state.runId) payload.run_id = state.runId;
+    const data = await api("/api/execute", payload);
+    if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
+    state.execResult = { ...data, tasks: payload.tasks };
+    const evs = data.events || [];
+    evs.forEach((e, i) => setTimeout(() => {
+      logEvent(e.event_type === "done" ? "done" : e.event_type === "fail" ? "error" : e.event_type === "block" ? "warn" : "info", "exec", e.task_id || "exec", e.message);
+      if (e.event_type === "done" && e.task_id) markChipDone(e.task_id);
+    }, i * 60));
+    setTimeout(() => { if (state.plan) renderPlan(); }, evs.length * 60 + 200);
+    const fails = data.failed_task_ids || [];
+    const defers = data.deferred_task_ids || [];
+    const doneCnt = (data.task_results || []).filter(r => r.status === "done" && !r.skipped).length;
+    const summary = `本次生成 ${doneCnt} 个任务，共 ${(data.files || []).length} 个文件。`;
+    state.execStatus = (fails.length ? `${fails.length} 个任务失败。` : "") + summary
+      + (defers.length ? `另有 ${defers.length} 个任务延后，可再次点击继续执行。` : "")
+      + "点击「查看运行与产物」查看详情。";
+    if (fails.length) {
+      state.failIds = [...new Set([...(state.failIds || []), ...fails])];
+      logEvent("error", "exec", "部分失败", `${fails.length} 个任务生成失败（已自动重试），下游已阻塞：${fails.join("、")}；修复后可重新执行，未完成任务会续跑`);
+    } else {
+      logEvent("done", "exec", "完成", `真实执行完成：本次生成 ${doneCnt} 个任务，共产出 ${(data.files || []).length} 个文件（形态：${data.kind}，模式：${data.mode === "llm" ? "LLM 生成" : "离线模板"}）${defers.length ? `；${defers.length} 个任务超出单次上限已延后` : ""}`);
+    }
+    renderExecOutput(data);
+    setTimeout(loadRuns, 800);
+  } catch (e) {
+    state.execStatus = "真实执行请求失败：" + (e.message || e);
+    logEvent("error", "exec", "失败", state.execStatus);
+  } finally {
+    state.executing = false;
+    setBusy(false);
+  }
+}
+
+function renderExecOutput(data) {
+  const box = $("#execOutput");
+  if (!box) return;
+  box.hidden = false;
+  const files = data.files || [];
+  const locator = data.project_id ? {id: data.project_id} : {build_id: data.build_id};
+  const canPreview = Boolean(data.project_id || data.build_id);
+  const fileUrl = name => API_BASE + "/api/build-file?" + new URLSearchParams({...locator, name});
+  const fails = data.failed_task_ids || [];
+  const fileRows = files.map(f => {
+    const isEntry = f === "index.html" || f === "main.py";
+    return `<div class="exec-file${isEntry ? " entry" : ""}">
+      <span class="exec-file-name" title="${esc(f)}">${esc(f)}</span>
+      <button data-view="${esc(f)}" type="button"${canPreview ? "" : " disabled"}>查看</button>
+    </div>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="exec-head"><b>真实执行产物</b>
+      <span class="tt">${esc(data.kind || "")} 形态</span>
+      <span class="tt">${data.mode === "llm" ? "LLM 生成" : "离线模板"}</span>
+<span class="tt">${(data.files || []).length} 个文件</span>
+      ${(data.deferred_task_ids || []).length ? `<span class="tt">${data.deferred_task_ids.length} 个任务延后</span>` : ""}
+      ${fails.length ? `<span class="tt bad">${fails.length} 个任务失败</span>` : `<span class="tt ok">全部任务成功</span>`}
+    </div>
+    <div class="exec-entry-actions">
+      ${!canPreview ? '<span>这次运行缺少预览编号，更新后请重新执行。</span>'
+        : files.includes("index.html") ? '<button class="primary" id="openBuildApp" type="button">▶ 打开应用</button><span>index.html</span>'
+        : files.includes("main.py") ? '<button class="primary" data-view="main.py" type="button">查看 Python 入口</button>'
+        : '<span>本次运行没有生成网页入口。</span>'}
+    </div>
+    <div class="exec-files">${fileRows}</div>`;
+  box.querySelectorAll("[data-view]").forEach(b => b.onclick = () => viewBuildFile(fileUrl(b.dataset.view), b.dataset.view));
+  const openApp = $("#openBuildApp");
+  if (openApp) openApp.onclick = () => window.open(fileUrl("index.html"), "_blank", "noopener");
+}
+
+async function viewBuildFile(url, name) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(await r.text());
+    const text = await r.text();
+    $("#previewName").textContent = name;
+    $("#previewContent").textContent = text;
+    $("#filePreview").classList.add("on");
+  } catch (e) { logEvent("error", "exec", "读取失败", String(e)); }
+}
+
+async function injectFailAndReplan(presetVictim) {
   if (!state.plan || state.busy) return;
   const dependents = {};
   state.tasks.forEach(t => (t.depends_on || []).forEach(d => { dependents[d] = (dependents[d] || 0) + 1; }));
   const inPlan = new Set((state.plan.batches || []).flatMap(b => b.task_ids || []));
   const candidates = state.tasks.filter(t => inPlan.has(t.task_id) && t.status !== "done");
   if (!candidates.length) { logEvent("warn", "replan", "跳过", "没有可注入失败的任务"); return; }
-  const victim = candidates.sort((a, b) => (dependents[b.task_id] || 0) - (dependents[a.task_id] || 0))[0];
+  // 指定任务优先（任务详情里点“模拟它未完成”）；否则自动选影响面最大的
+  const victim = (presetVictim && candidates.find(t => t.task_id === presetVictim))
+    || candidates.sort((a, b) => ((downstreamSet(b.task_id).size) - (downstreamSet(a.task_id).size)) || ((dependents[b.task_id] || 0) - (dependents[a.task_id] || 0)))[0];
   setBusy(true);
   try {
     const simPayload = {tasks: state.tasks, plan: state.plan, fail_task_ids: [victim.task_id]};
     if (state.runId) simPayload.run_id = state.runId;
     const sim = await api("/api/simulate", simPayload);
-    (sim.events || []).forEach(e => logEvent(e.event_type === "fail" ? "error" : e.event_type === "done" ? "done" : "info", "run", e.task_id || "task", e.message));
-    logEvent("warn", "replan", "触发", `注入失败：${victim.task_id} ${victim.title}，下游受影响，自动触发动态重排`);
+    (sim.events || []).forEach(e => logEvent(e.event_type === "fail" ? "error" : e.event_type === "done" ? "done" : e.event_type === "block" ? "warn" : "info", "run", e.task_id || "task", e.message));
+    const failedEvents = (sim.events || []);
+    const doneIds = failedEvents.filter(e => e.event_type === "done").map(e => e.task_id);
+    const blockedCnt = failedEvents.filter(e => e.event_type === "block").length;
+    logEvent("warn", "replan", "触发", `注入失败：${victim.task_id} ${victim.title}；${blockedCnt} 个下游任务阻塞，${doneIds.length} 个已完成不再排期，自动触发动态重排`);
     const replanPayload = {
       spec: state.spec, tasks: state.tasks, plan: state.plan,
-      failed_task_ids: [victim.task_id], done_task_ids: Object.keys(state.simDone || {}),
+      failed_task_ids: [victim.task_id], done_task_ids: doneIds,
       orchestrate: readOrchestrate(), cause: "injected",
     };
     if (state.runId) replanPayload.run_id = state.runId;
     const data = await api("/api/replan", replanPayload);
-    if (data.run_id) state.runId = data.run_id;
+    if (data.run_id) { state.runId = data.run_id; state.runEventsCache = null; }
     if (!data.ok) { logEvent("error", "replan", "失败", data.error || "未知错误"); return; }
+    // 先落运行态再渲染：图上的红色未完成 / 琥珀阻塞链直接体现
+    state.failIds = [victim.task_id];
+    state.doneIds = doneIds;
+    state.replanCount = (state.replanCount || 0) + 1;
     applyResult(data, true);
     switchTab("plan");
     logEvent("info", "replan", "完成", `动态重排完成：${(data.plan_diff || []).length} 条计划差异，失败任务已纳入返工`);
@@ -2102,6 +3398,16 @@ function markChipDone(id) {
 }
 
 /* ---------------- 事件流 ---------------- */
+function setLogExpanded(expanded) {
+  $("#logbar").classList.toggle("collapsed", !expanded);
+  $("#loghead").setAttribute("aria-expanded", String(expanded));
+  $("#logToggleIcon").textContent = expanded ? "▾" : "▸";
+  if (expanded) {
+    const body = $("#logBody");
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
 function logEvent(etype, phase, id, message) {
   const box = $("#logBody");
   const div = document.createElement("div");
@@ -2122,7 +3428,7 @@ function playEvents(events) {
   });
   if (events.length) {
     // 播报完 1.5 秒后自动收起，把屏幕留给结果
-    setTimeout(() => $("#logbar").classList.add("collapsed"), events.length * 70 + 1500);
+    setTimeout(() => setLogExpanded(false), events.length * 70 + 1500);
   }
 }
 
@@ -2138,8 +3444,17 @@ function updateCounts() {
 }
 
 function switchTab(name) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.pane === name));
-  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + name));
+  const target = document.getElementById("pane-" + name);
+  if (!target) return;
+  const changed = !target.classList.contains("on");
+  document.querySelectorAll(".tab").forEach(t => {
+    const active = t.dataset.pane === name;
+    t.classList.toggle("on", active);
+    if (active) t.setAttribute("aria-current", "page");
+    else t.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p === target));
+  if (changed) $(".panes").scrollTop = 0;
   $("#workflowNav").classList.toggle("on", name !== "workspace");
   if (name === "runs") loadRuns();
 }
@@ -2148,6 +3463,9 @@ function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"
 function escapeXml(s) { return esc(s); }
 
 /* ---------------- 绑定 ---------------- */
+$("#pane-plan").addEventListener("click", event => {
+  if (event.target.closest("#execBtn")) executeRun();
+});
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => switchTab(t.dataset.pane));
 $("#loadRunBtn").onclick = () => openRunReview();
 $("#replayRunBtn").onclick = replayRun;
@@ -2206,8 +3524,12 @@ $("#ideaChoices").onclick = e => {
 $("#ideaRunBtn").onclick = confirmIdeaDraft;
 $("#runBtn").onclick = () => run(false);
 $("#rePlanBtn").onclick = rePlan;
+$("#rePlanMiniBtn").onclick = rePlan;
+function syncReplanMini() { $("#rePlanMiniBtn").hidden = $("#rePlanBtn").disabled; }
+new MutationObserver(syncReplanMini).observe($("#rePlanBtn"), {attributes: true, attributeFilter: ["disabled"]});
+syncReplanMini();
 $("#clearBtn").onclick = () => { $("#specText").value = ""; };
-$("#loghead").onclick = () => $("#logbar").classList.toggle("collapsed");
+$("#loghead").onclick = () => setLogExpanded($("#logbar").classList.contains("collapsed"));
 $("#st1").onclick = () => switchTab("spec");
 $("#st2").onclick = () => switchTab("tasks");
 $("#st3").onclick = () => switchTab("plan");
@@ -2334,7 +3656,7 @@ function renderProjectList() {
   const box = $("#projectList");
   if (!state.projects.length) { box.innerHTML = '<div class="sidebar-empty">还没有项目。点击上方“新建项目”开始。</div>'; return; }
   box.innerHTML = state.projects.map(p => `<button class="project-item ${state.project && p.id === state.project.id ? "on" : ""}" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>更新于 ${esc(formatLocalTime(p.updated_at))}</small></button>`).join("");
-  box.querySelectorAll(".project-item").forEach(b => b.onclick = async () => { switchTab("workspace"); await openProject(b.dataset.id); });
+  box.querySelectorAll(".project-item").forEach(b => b.onclick = () => openProject(b.dataset.id, {showWorkflow: true}));
   renderEntryScope();
 }
 function formatLocalTime(value) {
@@ -2349,21 +3671,31 @@ async function createProject() {
   try {
     const data = await api("/api/projects", {name}); input.value = "";
     $("#sidebarProjectCreate").classList.remove("on");
-    await loadProjects(); if (data.project) { switchTab("workspace"); await openProject(data.project.id); }
+    await loadProjects();
+    if (data.project) await openProject(data.project.id, {showWorkflow: true});
   } catch (e) { alert(e.message); }
   finally { btn.disabled = false; }
 }
-async function openProject(id) {
+async function openProject(id, {showWorkflow = false} = {}) {
   try {
     // 切项目前先把当前项目的草稿落盘，避免“上一份输入被后一个项目盖掉”
     if (state.project && state.project.id !== id && entrySaveTimer) await flushEntrySave();
     const data = await api("/api/project?id=" + encodeURIComponent(id));
+    if (state.project?.id !== data.id) $("#execOutput").hidden = true;
     state.project = data; state.selectedContext = new Set();
+    $('.tab[data-pane="workspace"]').disabled = false;
     renderProjectList(); renderProject(); renderEntryScope();
     restoreWorkflow(data.workflow);
     restoreEntry(data.entry);
+    if (showWorkflow) switchTab(state.plan ? "plan" : "spec");
     loadRuns();
-  } catch (e) { $("#chatStatus").textContent = e.message; }
+  } catch (e) {
+    $("#chatStatus").textContent = e.message;
+    if (showWorkflow) {
+      setLogExpanded(true);
+      logEvent("error", "project", "打开失败", e.message);
+    }
+  }
 }
 
 /* ---------- 项目级工作流状态：每个项目有自己独立的规格/任务/编排 ---------- */
@@ -2397,6 +3729,7 @@ function restoreWorkflow(wf) {
     }
     applyResult({...wf.result, events: []}, true);
     $("#rePlanBtn").disabled = !state.tasks.length;
+    updateWfSummary();
     logEvent("info", "project", "恢复", `已载入「${state.project.name}」上次的工作区（${(wf.result.tasks || []).length} 条任务）`);
   } else {
     resetWorkflow();
@@ -2404,7 +3737,7 @@ function restoreWorkflow(wf) {
 }
 
 function resetWorkflow() {
-  state.spec = null; state.tasks = []; state.plan = null; state.coverage = null; state.meta = null;
+  state.spec = null; state.tasks = []; state.plan = null; state.coverage = null; state.validation = null; state.meta = null;
   state.planDiff = null; state.selected = null; state.impactReqId = null; state.simIndex = -1;
   $("#specText").value = "";
   $("#specEmpty").removeAttribute("style"); $("#specBody").style.display = "none"; $("#specBody").innerHTML = "";

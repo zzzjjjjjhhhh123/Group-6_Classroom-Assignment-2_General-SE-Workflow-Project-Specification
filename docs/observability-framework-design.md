@@ -9,11 +9,11 @@
 |---|---|---|
 | M1 观测底座 | ✅ 已完成 | `observability.py`（Run/Span/Event + Run Store）、九类埋点、`/api/runs` `/api/run` `/api/run/event` |
 | M2 复盘核心 | ✅ 已完成 | `metrics.py`（指标/偏差/归因/建议/报告）、`/api/review`、前端「运行与复盘」页（含回放与导出） |
-| M3 可视化升级 | ⬜ 待做 | Span 瀑布图、执行甘特（计划/实际双条）、DAG 执行热力 |
-| M4 可定制模板 | ⬜ 待做 | `templates/*.json` 四类模板 + 选择/覆盖/保存 |
+| M3 可视化升级 | ✅ 已完成 | Span 瀑布图（嵌套区间 + 闸门竖线）、甘特双条（计划人日 vs 实际事件时间，失败标红）、DAG 热力（工作量 / 被依赖数 / 执行状态三模式）；`/api/run` 附带 `plan_detail`/`tasks_detail` |
+| M4 可定制模板 | ✅ 已完成 | `templates/*.json` 四类项目模板（网页应用 / 小程序 / 后端服务 / 数据分析）+ `templates.py` 加载器 + `/api/templates` + 前端模板选择；模板改变真实阶段序列（收敛跳过、联调/评审任务、角色池、编排策略），快照随 run 记录可复现 |
 | M5 闭环应用建议 | ⬜ 待做 | 建议一键写回下次 run 配置 + 多次 run 对比表 |
 
-自测：49 条（`python -m unittest discover -s tests -v`），其中观测/复盘相关 10 条。
+自测：60 条（`python -m unittest discover -s tests -v`），其中观测/复盘/模板相关 19 条。
 
 
 ---
