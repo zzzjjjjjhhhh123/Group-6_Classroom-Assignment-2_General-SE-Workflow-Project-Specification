@@ -1,0 +1,227 @@
+"""多体讨论观测（作业1）：把三阶段讨论过程拆成细粒度事件写入 RunRecorder。
+
+契约见 docs/adr/ADR-006-多体讨论观测事件契约.md（冻结 V1.0）：
+- 6 种事件：discussion.speak / critique / moderate / rebuttal / consensus / defense
+- 事件信封复用 RunRecorder.emit（seq/ts/span_id/type/stage/actor/status/data）
+- rec 为 None 时全部静默——观测绝不能拖垮主流程
+
+这里只负责"发"，指标统计在 discussion_summary()，供复盘接口用。
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+STANCES = ("支持", "反驳", "补充")
+
+
+def _call_ms(calls: List[Dict[str, Any]], stage: str, role: str) -> int:
+    """从 debate_meta.calls 里取某角色某阶段的调用耗时；无记录返回 0。"""
+    for c in calls or []:
+        if c.get("stage") == stage and c.get("role") == role:
+            return int(c.get("ms") or 0)
+    return 0
+
+
+def _stance_summary(items: List[Dict[str, Any]]) -> Dict[str, int]:
+    summary = {s: 0 for s in STANCES}
+    for item in items or []:
+        stance = item.get("stance")
+        if stance in summary:
+            summary[stance] += 1
+    return summary
+
+
+def _need_human_count(draft: Dict[str, Any]) -> int:
+    """全量统计 need_human=true 的风险数——需用户拍板的信号。"""
+
+    def flag(risk: Any) -> int:
+        return 1 if isinstance(risk, dict) and risk.get("need_human") else 0
+
+    count = 0
+    for item in draft.get("discussion") or []:
+        count += sum(flag(p.get("risk")) for p in item.get("points") or [])
+    count += sum(flag(c.get("risk")) for c in draft.get("critiques") or [])
+    count += sum(flag(e.get("risk")) for e in draft.get("evaluations") or [])
+    count += sum(flag(r.get("risk")) for r in draft.get("rebuttals") or [])
+    return count
+
+
+def emit_discussion_events(rec: Any, draft: Dict[str, Any], round2_only: bool = False) -> int:
+    """按 ADR-006 把一场讨论的结果对象拆成细粒度事件。
+
+    draft 是 idea_to_spec 的返回值（discussion/critiques/debate_meta/proposals/
+    evaluations/rebuttals/consensus 等）。
+    - 第一轮（默认）：只发 speak/critique/moderate，在 idea 阶段结束后调用；
+    - round2_only=True：只发 rebuttal/consensus，在收敛段结束后调用。
+    两段分开调用，保证事件各发一次、不重复。
+    返回发出的事件条数，便于冒烟验证。
+    """
+    if rec is None:
+        return 0
+    count = 0
+    calls = (draft.get("debate_meta") or {}).get("calls") or []
+
+    if round2_only:
+        return _emit_round2(rec, draft)
+
+    # R1a 独立发言 ×4
+    for item in draft.get("discussion") or []:
+        role = item.get("role") or ""
+        points = item.get("points") or []
+        rec.emit(
+            "discussion.speak",
+            stage="idea",
+            actor=role,
+            data={
+                "phase": "R1a",
+                "role": role,
+                "direction": item.get("direction") or "",
+                "points": points,
+                "point_count": len(points),
+                "duration_ms": _call_ms(calls, "propose", role),
+            },
+        )
+        count += 1
+
+    # R1b 互评 ×4（按评价方角色聚合）
+    by_role: Dict[str, List[Dict[str, Any]]] = {}
+    for c in draft.get("critiques") or []:
+        by_role.setdefault(c.get("role") or "", []).append(c)
+    for role, items in by_role.items():
+        rec.emit(
+            "discussion.critique",
+            stage="idea",
+            actor=role,
+            data={
+                "phase": "R1b",
+                "role": role,
+                "critiques": items,
+                "stance_summary": _stance_summary(items),
+                "duration_ms": _call_ms(calls, "critique", role),
+            },
+        )
+        count += 1
+
+    # R2 主持人收敛 ×1
+    stats = draft.get("stats") or {}
+    rec.emit(
+        "discussion.moderate",
+        stage="idea",
+        actor="Moderator",
+        data={
+            "phase": "R2",
+            "mode": draft.get("mode") or "",
+            "module_count": stats.get("modules") or 0,
+            "requirement_count": stats.get("requirements") or 0,
+            "proposal_count": len(draft.get("proposals") or []),
+            "evaluation_count": len(draft.get("evaluations") or []),
+            "duration_ms": _call_ms(calls, "moderate", "Moderator"),
+        },
+    )
+    count += 1
+
+    # 第二轮事件由 round2_only=True 的调用单独发出，这里不重复发
+    return count
+
+
+def _emit_round2(rec: Any, draft: Dict[str, Any]) -> int:
+    """发第二轮事件：discussion.rebuttal + discussion.consensus。"""
+    count = 0
+    rebuttals = draft.get("rebuttals") or []
+    if rebuttals:
+        actors = "/".join(dict.fromkeys(r.get("role") or "" for r in rebuttals if r.get("role")))
+        rec.emit(
+            "discussion.rebuttal",
+            stage="converge",
+            actor=actors or "Moderator",
+            data={
+                "phase": "R2+",
+                "rebuttals": rebuttals,
+                "stance_summary": _stance_summary(rebuttals),
+            },
+        )
+        count += 1
+
+    # 共识决策（有收敛模式才发；模板跳过收敛时也发，mode 会标明）
+    consensus = draft.get("consensus") or {}
+    if consensus and draft.get("converge_mode"):
+        rec.emit(
+            "discussion.consensus",
+            stage="converge",
+            actor="Moderator",
+            data={
+                "mode": draft.get("converge_mode") or "",
+                "agreed_count": len(consensus.get("agreed") or []),
+                "diverged_count": len(consensus.get("diverged") or []),
+                "suggestion": consensus.get("suggestion") or {},
+                "need_human_count": _need_human_count(draft),
+            },
+        )
+        count += 1
+    return count
+
+
+def emit_defense(rec: Any, code: str, detail: Any, action: str, phase: str) -> None:
+    """防御/降级事件（ADR-006 §2.6）：status 恒为 warn。"""
+    if rec is None:
+        return
+    rec.emit(
+        "discussion.defense",
+        stage="idea" if phase in ("R1a", "R1b", "R2") else "converge",
+        actor="system",
+        status="warn",
+        data={"code": code, "detail": str(detail)[:300], "action": action, "phase": phase},
+    )
+
+
+def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """从事件列表计算讨论复盘统计（事后追溯复盘的数据源）。
+
+    输入是 read_events() 的输出（一次 run 的全部事件），内部只过滤 discussion.*。
+    """
+    speak = [e for e in events if e.get("type") == "discussion.speak"]
+    critique = [e for e in events if e.get("type") == "discussion.critique"]
+    moderate = [e for e in events if e.get("type") == "discussion.moderate"]
+    rebuttal = [e for e in events if e.get("type") == "discussion.rebuttal"]
+    consensus = [e for e in events if e.get("type") == "discussion.consensus"]
+    defense = [e for e in events if e.get("type") == "discussion.defense"]
+
+    stances = {s: 0 for s in STANCES}
+    for e in critique + rebuttal:
+        for k, v in ((e.get("data") or {}).get("stance_summary") or {}).items():
+            if k in stances:
+                stances[k] += v
+
+    by_code: Dict[str, int] = {}
+    for e in defense:
+        code = (e.get("data") or {}).get("code") or "UNKNOWN"
+        by_code[code] = by_code.get(code, 0) + 1
+
+    return {
+        "speak": [
+            {
+                "role": (e.get("data") or {}).get("role"),
+                "point_count": (e.get("data") or {}).get("point_count") or 0,
+                "duration_ms": (e.get("data") or {}).get("duration_ms") or 0,
+            }
+            for e in speak
+        ],
+        "critique_events": len(critique),
+        "stances": stances,
+        "moderate": (moderate[-1].get("data") or None) if moderate else None,
+        "converge": (consensus[-1].get("data") or None) if consensus else None,
+        "rebuttal_count": sum(len((e.get("data") or {}).get("rebuttals") or []) for e in rebuttal),
+        "need_human_count": (consensus[-1].get("data") or {}).get("need_human_count") or 0 if consensus else 0,
+        "defense": {
+            "total": len(defense),
+            "by_code": by_code,
+            "details": [
+                {
+                    "code": (e.get("data") or {}).get("code"),
+                    "detail": (e.get("data") or {}).get("detail"),
+                    "phase": (e.get("data") or {}).get("phase"),
+                }
+                for e in defense
+            ],
+        },
+    }

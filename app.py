@@ -56,6 +56,7 @@ from idea_to_spec import (
 )
 from llm import DeepSeekClient, LLMError
 from spec_parser import parse_spec
+import discussion_obs
 import metrics
 import export
 from observability import RunRecorder, list_all_runs, list_runs, load_run, open_span, read_events
@@ -290,6 +291,8 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
             draft["mode"] = "快速模板（模型降级）"
             draft["warning"] = f"模型生成失败，已退回快速模板：{exc}"
             _record_llm_call(trace, "模板兜底", "rule-template", t1, True)
+            # 入口级降级：三阶段任一环节失败都走这里，phase 记为讨论入口（粗粒度标记）
+            discussion_obs.emit_defense(rec, "LLM_CALL_FAILED", exc, "fallback_template", "R1a")
     else:
         t0 = time.time()
         draft = draft_from_idea(idea, details)
@@ -298,6 +301,8 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         _record_llm_call(trace, "模板兜底", "rule-template", t0, True)
 
     idea_stage.end(discussion=len(draft.get("discussion") or []), proposals=len(draft.get("proposals") or []), mode=draft.get("mode"))
+    # 作业1（ADR-006）：第一轮讨论细粒度事件（R1a 发言 / R1b 互评 / R2 主持收敛）
+    discussion_obs.emit_discussion_events(rec, draft)
     _emit_run(
         rec,
         "artifact.produced",
@@ -339,6 +344,7 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
                 raise
             except Exception as exc:
                 _record_llm_call(trace, "第二轮收敛", cfg.model, t_conv, False, exc)
+                discussion_obs.emit_defense(rec, "LLM_CALL_FAILED", exc, "fallback_rule", "converge")
                 conv = None
         if conv is None:
             conv = convergence_template(draft)
@@ -346,6 +352,8 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         draft["rebuttals"] = conv["rebuttals"]
         draft["consensus"] = conv["consensus"]
         draft["converge_mode"] = conv["converge_mode"]
+    # 作业1（ADR-006）：第二轮细粒度事件（回应 + 共识；模板跳过收敛时 mode 会标明）
+    discussion_obs.emit_discussion_events(rec, draft, round2_only=True)
     cons = draft.get("consensus") or {}
     conv_stage.end(
         rebuttals=len(draft.get("rebuttals") or []),
