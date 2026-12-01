@@ -592,6 +592,17 @@ class Handler(BaseHTTPRequestHandler):
                 review["events"] = events[-300:]
                 review.update(_run_artifacts(run_id))
                 return self._json(review)
+            if path == "/api/run/discussion-summary":
+                # 作业1（ADR-006）：讨论复盘统计——收敛/交锋/防御/耗时，回放页数据源
+                run_id = (query.get("id") or [""])[0].strip()
+                if not run_id:
+                    return self._json({"ok": False, "error": "缺少运行编号"}, 400)
+                try:
+                    load_run(ROOT, run_id)
+                except FileNotFoundError:
+                    return self._json({"ok": False, "error": "运行记录不存在"}, 404)
+                summary = discussion_obs.discussion_summary(read_events(ROOT, run_id))
+                return self._json({"ok": True, "run_id": run_id, "summary": summary})
             if path == "/api/review":
                 run_id = (query.get("id") or [""])[0].strip()
                 if not run_id:
