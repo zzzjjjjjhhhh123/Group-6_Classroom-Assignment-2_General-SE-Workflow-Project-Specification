@@ -798,8 +798,9 @@
   .sidebar-new{display:flex;align-items:center;gap:10px;width:100%;height:42px;padding:0 13px;border:1px solid #e0e3e9;border-radius:11px;background:#fff;color:#303746;text-align:left;font-size:13px;font-weight:650;box-shadow:0 1px 2px #1d2b4210}
   .sidebar-new:hover{background:#fafbfc;border-color:#cfd5df}
   .sidebar-new-icon{display:grid;place-items:center;width:22px;height:22px;border-radius:7px;background:#eef1ff;color:#526bd8;font-size:17px;line-height:1}
-  .sidebar-project-create{display:none;gap:6px;padding:3px 1px}.sidebar-project-create.on{display:flex}
-  .sidebar-project-create input{min-width:0;flex:1;height:34px;padding:6px 9px;border:1px solid #dce1e9;border-radius:8px;background:#fff;font:12px inherit}
+  .sidebar-project-create{display:none;gap:6px;padding:3px 1px}.sidebar-project-create.on{display:flex;flex-direction:column}
+  .sidebar-project-create input[type="text"]{min-width:0;height:34px;padding:6px 9px;border:1px solid #dce1e9;border-radius:8px;background:#fff;font:12px inherit}
+  .sidebar-project-create label{font-size:12px}
   .sidebar-project-create button{height:34px;padding:5px 9px}
   .sidebar-link{width:100%;height:38px;padding:0 12px;text-align:left;border:0;background:transparent;color:#596273;border-radius:9px;font-size:12.5px}
   .sidebar-link:hover,.sidebar-link.on{background:#e4e6eb;color:#293247}
@@ -808,6 +809,10 @@
   .project-item{position:relative;height:auto;min-height:38px;padding:8px 10px;border:0;background:transparent;border-radius:8px;color:#515a6a}
   .project-item b{font-size:12.5px;font-weight:550}.project-item small{display:none}
   .project-item:hover{background:#e8eaf0;border-color:transparent}.project-item.on{background:#e1e4eb;border-color:transparent;color:#293247}
+  .project-row{display:flex;align-items:center;gap:3px;min-width:0}
+  .project-row .project-item{flex:1;min-width:0}
+  .project-delete{flex:none;padding:4px 6px;border:0;background:transparent;color:#805050;font-size:11px}
+  .project-delete:hover,.project-delete:focus-visible{background:#f8e4e4;color:#962f2f}
   .sidebar-empty{padding:7px 10px;color:#999fac;font-size:11px;line-height:1.5}
   .sidebar-footer{margin-top:auto;padding:12px 8px 2px;border-top:1px solid #dfe2e8;color:#9399a5;font-size:10.5px}
   .workflow-main:has(#pane-workspace.on)>.workflow-config{display:none}
@@ -1049,7 +1054,14 @@
 <main>
   <aside class="app-sidebar">
     <button class="sidebar-new" id="showCreateProjectBtn"><span class="sidebar-new-icon">＋</span><span>新建项目</span></button>
-    <div class="sidebar-project-create" id="sidebarProjectCreate"><input id="projectName" type="text" placeholder="项目名称"><button class="primary" id="createProjectBtn">创建</button></div>
+    <div class="sidebar-project-create" id="sidebarProjectCreate">
+      <input id="projectName" type="text" placeholder="项目名称" aria-label="项目名称">
+      <input id="workspacePath" type="text" placeholder="本地文件夹绝对路径" aria-label="本地文件夹绝对路径">
+      <button id="pickWorkspaceBtn" type="button">选择本地文件夹…</button>
+      <label><input type="checkbox" id="createWorkspace"> 路径不存在时新建文件夹</label>
+      <div class="idea-actions"><button class="primary" id="createProjectBtn" type="button">打开项目</button>
+      <button id="bindWorkspaceBtn" type="button" hidden>绑定当前项目</button></div>
+    </div>
     <button class="sidebar-link on" id="workflowNav">▦　SE Workflow 工作流</button>
     <div class="sidebar-section"><span>项目</span></div>
     <div class="project-list" id="projectList"><div class="sidebar-empty">正在读取项目…</div></div>
@@ -1100,7 +1112,9 @@
           <div class="idea-panel" id="ideaPanel">
             <label for="ideaText">你想做什么？</label>
             <textarea id="ideaText" placeholder="例如：我想做一个点餐小程序，帮助附近上班族快速点餐。"></textarea>
-            <div class="idea-actions"><span class="idea-status" id="ideaDraftStatus">先写一句想法；之后通过选项补充，规格摘要会自动更新。</span><button class="primary" id="makeDraftBtn" type="button">整理并给出选项</button></div>
+            <div class="idea-actions"><span class="idea-status" id="ideaDraftStatus">主持人会按需追问，再逐议题讨论和审查规格。</span><label>每题最多 <select id="issueRoundLimit"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select> 轮</label><button class="primary" id="makeDraftBtn" type="button">开始需求分析</button></div>
+            <section id="requirementsSession" aria-live="polite" hidden></section>
+            <button id="resumeRequirements" type="button">继续已有需求会话</button>
             <div class="idea-draft" id="ideaDraftPanel" hidden>
               <b>讨论记录与待确认的规格草稿</b>
               <div class="idea-discussion" id="ideaDiscussion" hidden></div>
@@ -1113,6 +1127,7 @@
           </div>
           <div id="specPanel" hidden>
             <textarea id="specText" placeholder="# 产品：示例产品&#10;## 项目目标&#10;描述目标用户和要解决的问题&#10;## 功能模块&#10;### 模块名称&#10;- 可独立验收的产品需求"></textarea>
+            <button type="button" id="readWorkspaceSpec" hidden>读取工作区设计规格</button>
             <div class="spec-entry-foot">
               <span class="hint">更换产品只需更换规格文本，无需修改工作流代码。</span>
               <div class="spec-entry-actions"><button class="ghost" id="clearBtn">清空</button><button class="primary" id="runBtn">解析并分解</button></div>
@@ -1169,6 +1184,7 @@
         </div>
       </div>
       <div class="pane" id="pane-runs">
+        <div class="card" id="projectWorkflowHistory" hidden></div>
         <div class="card runs-card">
           <h4>运行记录<span class="sub">每次「想法→规格」或「分解→编排→执行」都会留下可回放的观测数据</span></h4>
           <div class="runs-toolbar">
@@ -1251,6 +1267,226 @@ async function api(path, body) {
   try { data = await res.json(); } catch (e) { /* 非 JSON 响应，下面按状态码报错 */ }
   if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
   return data || {};
+}
+
+
+const workflowLabels = {intake:"澄清需求", clarification:"等待补充需求", discussion:"需求议题讨论",
+  review:"独立审查", decision:"等待议题裁决", approved:"规格审查通过",
+  execute:"执行任务", repair:"编排修复", waiting:"等待用户处理", delivered:"审查通过，交付可用"};
+const workflowBusy = {requirements:false, delivery:false};
+let approvedRequirements = null;
+
+function workflowKey(kind) {
+  return "se-workflow-session:" + (state.project?.id || "default") + ":" + kind;
+}
+
+function canRetryWorkflowStage(s) {
+  return s.can_retry_payment || s.can_retry_acceptance || s.can_retry_model || s.can_retry_review ||
+    s.can_resume_acceptance_review;
+}
+
+function workflowMarkup(session) {
+  const s = session.state;
+  const phase = s.phase || s.status;
+  const terminal = phase === "approved" || phase === "delivered";
+  const waiting = ["clarification", "decision", "waiting"].includes(phase);
+  const retryStage = canRetryWorkflowStage(s);
+  const controls = session.publish_error ? '<button type="button" data-workflow-action="advance">重试写回</button>' :
+    terminal ? (phase === "approved"
+    ? '<button type="button" class="primary" data-workflow-action="handoff">将通过审查的规格送入编排</button>'
+    : '<a data-workflow-download>下载已审查的交付文件</a>')
+    : (waiting && !retryStage ? '<label>答复<textarea data-workflow-answer rows="3"></textarea></label>' : '')
+      + '<button type="button" class="primary" data-workflow-action="advance">' +
+      (s.can_resume_acceptance_review ? "核对验收证据" :
+        s.can_retry_review ? "重新审查" : s.can_retry_acceptance ? "重试当前批次" :
+        retryStage ? "重试当前阶段" : waiting ? "提交答复" : "继续") + '</button>';
+  let details;
+  if (session.kind === "requirements") {
+    const issues = new Map([...s.history, ...s.issues].map(item => [item.id, item]));
+    details = [...issues.values()].map(i => '<details ' + (!i.outcome ? 'open' : '') + '><summary>' +
+      esc((i.id.startsWith("review-") ? "审查 · " : "需求 · ") + i.title + " · " + i.round + " 轮") + '</summary>' +
+      '<p>' + esc(i.roles.join("、")) + '</p>' + i.messages.map(m => '<p><b>' + esc(m.role) +
+      '</b>　' + esc(m.text) + '</p>').join("") + (i.summary ? '<p><b>议题结论</b>　' + esc(i.summary) + '</p>' : '') +
+      '</details>').join("") +
+      (s.feedback.length ? '<p><b>规格退回意见</b>　' + esc(s.feedback.join("；")) + '</p>' : '') +
+      (s.draft ? '<details ' + (terminal ? 'open' : '') + '><summary>设计规格</summary><pre style="white-space:pre-wrap">' +
+        esc(s.draft) + '</pre></details>' : '');
+  } else {
+    details = '<p>计划 v' + esc(s.plan.version) + '　已执行 ' + s.done.length + ' / ' + s.tasks.length +
+      ' 个任务　规格版本 ' + esc(s.spec_version.slice(0, 12)) + '</p>' +
+      (s.review_progress ? '<p>审查已完成 ' + s.review_progress.completed + ' 项，剩余 ' +
+        s.review_progress.remaining + ' 项</p>' : '') +
+      (s.acceptance_remaining ? '<p>待核对验收登记 ' + esc(s.acceptance_remaining) + ' 项</p>' : '') +
+      (s.issues.length ? '<ul>' + s.issues.map(i => '<li>' +
+        esc([(i.task_ids || []).join("、"), i.criterion, i.path, i.message].filter(Boolean).join(" · ")) + '</li>').join("") + '</ul>' : '') +
+      ((s.execution_failures || []).length ? '<details><summary>执行失败的工具记录</summary><ul>' +
+        s.execution_failures.map(f => '<li>' + esc([
+          '第 ' + f.cycle + ' 轮', f.task_ids.join("、"), f.message, f.actions.length + ' 次操作', f.actions.join(' → ')
+        ].filter(Boolean).join(" · ")) + '</li>').join("") + '</ul></details>' : '') +
+      s.history.map(round => '<details><summary>第 ' + round.cycle + ' 轮审查 · ' + round.issues.length +
+        ' 个问题' + (round.superseded ? ' · 受' + esc(round.superseded_reason || '编码问题') + '影响' : '') +
+        '</summary><ul>' + round.issues.map(i => '<li>' +
+          esc([i.criterion, i.path, i.message].filter(Boolean).join(" · ")) + '</li>').join("") +
+        round.evidence.map(e => '<li>' + esc([e.ok ? "通过" : "失败", e.command_id, e.criterion, e.path, e.detail]
+          .filter(Boolean).join(" · ")) + '</li>').join("") + '</ul></details>').join("") +
+      '<details><summary>执行计划与改动</summary>' +
+        (s.task_splits || []).flatMap(round => Object.entries(round.tasks).map(([id, parts]) =>
+          '<p>' + esc('第 ' + round.cycle + ' 轮拆分 ' + id + ' · ' + parts.join(' → ')) + '</p>')).join("") +
+        (s.plan_history || []).map(p => '<p>' + esc("历史计划 " + p.plan_id + " v" + p.version + " · " + p.batches.length + " 批次") + '</p>').join("") +
+        s.plan.batches.map(b => '<p>批次 ' + esc(b.batch_index) + ' · ' + esc(b.task_ids.join("、")) + '</p>').join("") +
+        Object.entries(s.changes).map(([id, change]) => '<p>' + esc(id + " · " + change.files.join("、")) + '</p>').join("") +
+        '</details>' +
+      '<details><summary>需求与验收条件</summary><ul>' + s.criteria.map(c => '<li>' +
+        esc([c.id, c.text, (c.source_refs || []).map(r => r.req_id).join("、"), c.method,
+          c.verified === true ? "通过" : c.verified === false ? "失败" : "待验证"].filter(Boolean).join(" · ")) +
+        '</li>').join("") + '</ul></details>' +
+      (s.user_decisions || []).map(d => '<p>' + esc("第 " + d.cycle + " 轮用户答复 · " + d.question + " · " + d.answer) + '</p>').join("") +
+      (phase === "waiting" && s.waiting_for_tests ? '<label><input type="checkbox" data-workflow-tests> 信任本次代码并允许构建、启动和测试</label>' : '');
+  }
+  return '<div class="card"><h4>' + esc(workflowLabels[phase] || phase) + ' · 第 ' + s.cycle +
+    ' 轮</h4>' + (s.question ? '<p>' + esc(s.question) + '</p>' : '') +
+    (session.publish_error ? '<p>' + esc(session.publish_error) +
+      '。请在本地保留自己的修改。恢复受影响文件后可重试写回，或用当前文件发起新一轮执行。</p>' : '') +
+    (session.publication ? '<p>已写入 ' + esc(session.workspace_path) + '</p><ul>' +
+      session.publication.files.map(f => '<li>' + esc(f) + '</li>').join("") + '</ul>' : '') + details +
+    '<div class="idea-actions">' + controls + '</div><p data-workflow-error role="status"></p></div>';
+}
+
+function showWorkflowSession(container, session) {
+  container.hidden = false;
+  container.innerHTML = workflowMarkup(session);
+  const download = container.querySelector("[data-workflow-download]");
+  if (download) download.href = API_BASE + "/api/workflow-artifacts?id=" + encodeURIComponent(session.id);
+  container.onclick = event => {
+    const action = event.target.closest("[data-workflow-action]")?.dataset.workflowAction;
+    if (action === "handoff") {
+      approvedRequirements = {id:session.id, text:session.state.draft.trim()};
+      $("#specText").value = session.state.draft;
+      setEntryMode("spec");
+      run();
+    }
+    if (action === "advance") driveWorkflow(session.kind, container, session);
+  };
+}
+
+async function driveWorkflow(kind, container, session = null, extra = null) {
+  if (workflowBusy[kind]) return;
+  workflowBusy[kind] = true;
+  const key = workflowKey(kind);
+  let answer = container.querySelector("[data-workflow-answer]")?.value || "";
+  const allowTests = container.querySelector("[data-workflow-tests]")?.checked || false;
+  if (allowTests && session?.state.waiting_for_tests && !answer.trim()) answer = "允许执行项目命令和测试";
+  const progress = container.querySelector("[data-workflow-error]");
+  let retryPublish = Boolean(session?.publish_error);
+  let retryStage = session ? Boolean(canRetryWorkflowStage(session.state)) : false;
+  if (progress) progress.textContent = "正在处理…";
+  try {
+    if (extra) {
+      session = await api("/api/workflow-session", {kind, ...extra});
+      localStorage.setItem(key, session.id);
+    } else if (!session) {
+      const id = localStorage.getItem(key);
+      if (!id) throw new Error("当前项目没有已保存的会话。");
+      session = await api("/api/workflow-session?id=" + encodeURIComponent(id));
+      if (key === workflowKey(kind) && container.isConnected) showWorkflowSession(container, session);
+      return;
+    }
+    while (key === workflowKey(kind) && container.isConnected) {
+      showWorkflowSession(container, session);
+      const phase = session.state.phase || session.state.status;
+      const waiting = ["clarification", "decision", "waiting"].includes(phase);
+      if ((["approved", "delivered"].includes(phase) && !retryPublish) ||
+          (canRetryWorkflowStage(session.state) ? !retryStage : waiting && !answer.trim())) break;
+      retryPublish = false;
+      retryStage = false;
+      const message = container.querySelector("[data-workflow-error]");
+      message.textContent = "正在处理…";
+      const revision = session.revision;
+      const response = await api("/api/workflow-session", {id:session.id, revision,
+        answer:waiting ? answer : "", allow_tests:waiting && allowTests});
+      if (response.stale && response.revision === revision) {
+        session = response;
+        showWorkflowSession(container, session);
+        break;
+      }
+      if (waiting) answer = "";
+      session = response;
+      if (waiting && ["clarification", "decision", "waiting"].includes(session.state.phase || session.state.status)) {
+        showWorkflowSession(container, session);
+        break;
+      }
+    }
+    if (session.run_id) loadRuns();
+    if (session.publication && session.project_id === state.project?.id) {
+      const project = await api("/api/project?id=" + encodeURIComponent(session.project_id));
+      if (project.id === state.project?.id) { state.project = project; renderProject(); }
+    }
+  } catch (error) {
+    let message = container.querySelector("[data-workflow-error]");
+    if (!message) {
+      container.hidden = false;
+      message = document.createElement("p");
+      message.dataset.workflowError = "";
+      message.setAttribute("role", "status");
+      container.replaceChildren(message);
+    }
+    message.textContent = error.message;
+  } finally {
+    workflowBusy[kind] = false;
+  }
+}
+
+function startRequirements() {
+  if (!requireWorkspace()) return;
+  $("#ideaDraftPanel").hidden = true;
+  return driveWorkflow("requirements", $("#requirementsSession"), null, {
+    idea:$("#ideaText").value.trim(), project_id:state.project?.id, template:state.templateKey,
+    max_rounds:Number($("#issueRoundLimit").value),
+  });
+}
+
+function requireWorkspace() {
+  if (state.project?.workspace_path) return true;
+  $("#sidebarProjectCreate").classList.add("on");
+  $("#workspacePath").focus();
+  logEvent("warn", "project", "工作区", "请选择或新建本地项目目录后继续。");
+  setLogExpanded(true);
+  return false;
+}
+
+function showDeliveryStart() {
+  if (!requireWorkspace()) return;
+  const container = $("#deliverySession");
+  if (state.plannedSpecText && $("#specText").value.trim() !== state.plannedSpecText) {
+    container.hidden = false;
+    container.textContent = "输入区的规格已修改。请先用这份规格重新生成编排计划。";
+    return;
+  }
+  container.hidden = false;
+  container.innerHTML = '<div class="card"><h4>执行与独立审查</h4>' +
+    '<p>项目命令在临时副本运行，使用当前系统账户的权限。开启前请确认你信任项目代码。</p>' +
+    '<label><input type="checkbox" data-workflow-tests> 允许运行构建、启动和测试命令</label>' +
+    '<div class="idea-actions"><button type="button" class="primary" data-start-delivery>开始新的执行</button>' +
+    '<button type="button" data-resume-delivery>查看已有执行</button></div><p data-workflow-error role="status"></p></div>';
+  container.onclick = event => {
+    if (event.target.closest("[data-resume-delivery]")) {
+      if (!localStorage.getItem(workflowKey("delivery"))) {
+        container.querySelector("[data-workflow-error]").textContent = "当前项目没有已保存的执行。";
+        return;
+      }
+      driveWorkflow("delivery", container);
+    }
+    if (event.target.closest("[data-start-delivery]")) {
+      const specText = state.plannedSpecText || $("#specText").value.trim();
+      driveWorkflow("delivery", container, null, {
+        spec_text:specText, project_id:state.project?.id, template:state.templateKey,
+        requirements_id:approvedRequirements?.text === specText ? approvedRequirements.id : undefined,
+        allow_tests:container.querySelector("[data-workflow-tests]").checked, orchestrate:readOrchestrate(),
+        decompose:{granularity:$("#granularity").value, auto_review_task:$("#autoReview").value === "on"},
+        tasks:state.tasks, plan:state.plan,
+      });
+    }
+  };
 }
 
 /* ---------------- 初始化 ---------------- */
@@ -1390,10 +1626,12 @@ async function run(requireCompleteSpec = false) {
     };
     if (requireCompleteSpec) payload.require_complete_spec = true;
     if (state.project) payload.project_id = state.project.id;
+    if (approvedRequirements?.text === text) payload.requirements_id = approvedRequirements.id;
     logEvent("info", "input", "提交", "规格已提交，等待解析");
     const data = await api("/api/run", payload);
     if (!data.ok) { logEvent("error", "run", "失败", data.error || "未知错误"); setBusy(false); return; }
     applyResult(data);
+    state.plannedSpecText = text;
     lastRunTrace = data.trace || null;
     renderTraceBar();
     state.runId = data.run_id || "";
@@ -2088,7 +2326,7 @@ function renderPlan() {
         <span class="hero-meta">${esc(strategyLabel(p.strategy))} · ${esc((p.generated_at || "").replace("T", " ").slice(0, 16))}</span>
       </div>
       <div class="hero-actions">
-        <button id="execBtn" class="primary" type="button"${state.busy ? " disabled" : ""}>${state.executing ? "正在生成代码…" : "真实执行 · 生成代码"}</button>
+        <button id="execBtn" class="primary" type="button"${state.busy ? " disabled" : ""}>执行并审查</button>
         <button id="viewExecBtn" type="button">查看运行与产物</button>
         <button id="simBtn" type="button">演练推进</button>
         <details class="menu" id="exportMenu">
@@ -2112,6 +2350,7 @@ function renderPlan() {
       </div>
     </section>
 
+    <section id="deliverySession" aria-live="polite" hidden></section>
     <div class="plan-grid">
       <section class="card plan-card">
         <div class="plan-card-head">
@@ -2787,6 +3026,7 @@ function renderPlanDiff(diff) {
 let lastDraftRunId = "", draftReceivedAt = 0, lastReview = null;
 
 async function loadRuns() {
+  loadWorkflowHistory();
   const sel = $("#runSelect");
   if (!sel) return;
   loadSavedExecOutput();
@@ -2804,6 +3044,55 @@ async function loadRuns() {
         esc(when + " · " + label + " · " + dur + " · " + (r.template || "")) + "</option>";
     }).join("");
   } catch (e) { /* 列表失败不影响主流程 */ }
+}
+
+async function loadWorkflowHistory() {
+  const box = $("#projectWorkflowHistory");
+  const pid = state.project?.id;
+  box.hidden = !pid;
+  if (!pid) return;
+  try {
+    const {sessions} = await api("/api/workflow-history?id=" + encodeURIComponent(pid));
+    if (pid !== state.project?.id) return;
+    box.innerHTML = '<h4>项目交付过程</h4><p>这里记录真实的需求和交付会话。演练记录可在下方运行复盘查看。</p>' +
+      (sessions.length ? '<label>工作流会话 <select data-session-id>' + sessions.map(item =>
+        '<option value="' + esc(item.id) + '">' + esc([
+          item.kind === "requirements" ? "需求分析" : "执行与交付",
+          workflowLabels[item.status] || (item.status === "publish" ? "等待写回" : item.status),
+          item.spec_version?.slice(0, 12), formatLocalTime(item.updated_at)
+        ].filter(Boolean).join(" · ")) + '</option>').join("") + '</select></label> ' +
+        '<button type="button" data-show-session>查看会话</button><div data-session-detail></div>' : '<p>当前项目还没有工作流会话。</p>');
+    const button = box.querySelector("[data-show-session]");
+    if (!button) return;
+    button.onclick = async () => {
+      const selected = box.querySelector("[data-session-id]").value;
+      const detail = box.querySelector("[data-session-detail]");
+      try {
+        const session = await api("/api/workflow-session?id=" + encodeURIComponent(selected));
+        if (pid !== state.project?.id || !detail.isConnected) return;
+        showWorkflowSession(detail, session);
+        if (session.requirements_id) {
+          const source = document.createElement("button");
+          source.type = "button";
+          source.textContent = "查看来源需求与规格审查";
+          source.onclick = () => {
+            box.querySelector("[data-session-id]").value = session.requirements_id;
+            button.click();
+          };
+          detail.prepend(source);
+        }
+        if (session.run_id) {
+          const review = document.createElement("button");
+          review.type = "button";
+          review.textContent = "查看对应运行复盘";
+          review.onclick = () => openRunReview(session.run_id);
+          detail.prepend(review);
+        }
+      } catch (error) { detail.textContent = error.message; }
+    };
+  } catch (error) {
+    if (pid === state.project?.id) box.textContent = error.message;
+  }
 }
 
 async function loadSavedExecOutput() {
@@ -3464,7 +3753,7 @@ function escapeXml(s) { return esc(s); }
 
 /* ---------------- 绑定 ---------------- */
 $("#pane-plan").addEventListener("click", event => {
-  if (event.target.closest("#execBtn")) executeRun();
+  if (event.target.closest("#execBtn")) showDeliveryStart();
 });
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => switchTab(t.dataset.pane));
 $("#loadRunBtn").onclick = () => openRunReview();
@@ -3475,6 +3764,30 @@ $("#runSelect").onchange = () => openRunReview();
 $("#showCreateProjectBtn").onclick = () => { const box = $("#sidebarProjectCreate"); box.classList.toggle("on"); if (box.classList.contains("on")) $("#projectName").focus(); };
 $("#workflowNav").onclick = () => { switchTab("spec"); $("#workflowNav").classList.add("on"); };
 $("#createProjectBtn").onclick = createProject;
+$("#bindWorkspaceBtn").onclick = () => createProject(true);
+$("#pickWorkspaceBtn").onclick = async () => {
+  const button = $("#pickWorkspaceBtn");
+  button.disabled = true;
+  try {
+    const data = await api("/api/project/pick-directory", {});
+    if (data.path) $("#workspacePath").value = data.path;
+  } catch (error) { alert(error.message); }
+  finally { button.disabled = false; }
+};
+$("#readWorkspaceSpec").onclick = async () => {
+  const pid = state.project?.id;
+  try {
+    const data = await api("/api/project/spec?id=" + encodeURIComponent(pid));
+    if (pid !== state.project?.id) return;
+    const current = $("#specText").value.trim();
+    if (approvedRequirements?.text !== data.text.trim()) approvedRequirements = null;
+    $("#specText").value = data.text;
+    $("#specText").dispatchEvent(new Event("input"));
+    if (current !== data.text.trim() && state.plannedSpecText !== data.text.trim()) {
+      logEvent("info", "input", "规格", "已载入磁盘上的设计规格，请重新生成编排计划。");
+    }
+  } catch (error) { alert(error.message); }
+};
 $("#projectName").addEventListener("keydown", e => { if (e.key === "Enter") createProject(); });
 $("#addTextFileBtn").onclick = createTextFile;
 $("#uploadFileBtn").onclick = () => $("#filePicker").click();
@@ -3486,7 +3799,8 @@ $("#closePreviewBtn").onclick = () => $("#filePreview").classList.remove("on");
 $("#filePreview").onclick = e => { if (e.target.id === "filePreview") $("#filePreview").classList.remove("on"); };
 $("#ideaModeBtn").onclick = () => setEntryMode("idea");
 $("#specModeBtn").onclick = () => setEntryMode("spec");
-$("#makeDraftBtn").onclick = makeIdeaDraft;
+$("#makeDraftBtn").onclick = startRequirements;
+$("#resumeRequirements").onclick = () => driveWorkflow("requirements", $("#requirementsSession"));
 $("#ideaText").addEventListener("input", () => {
   ideaChoiceRevision++;
   clearTimeout(ideaApplyTimer);
@@ -3536,9 +3850,7 @@ $("#st3").onclick = () => switchTab("plan");
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     if ($("#ideaPanel").hidden) run(false);
-    else if ($("#ideaConfirmCheck").checked) confirmIdeaDraft();
-    else if (!$("#ideaDraftPanel").hidden) applyIdeaChoices();
-    else makeIdeaDraft();
+    else if (!e.target.closest("#requirementsSession")) startRequirements();
   }
 });
 boot();
@@ -3548,12 +3860,15 @@ loadProjects();
 function renderEntryScope() {
   const box = $("#entryScope");
   if (!box) return;
+  $("#readWorkspaceSpec").hidden = !state.project?.workspace_path;
+  $("#bindWorkspaceBtn").hidden = !state.project || Boolean(state.project.workspace_path);
   if (state.project) {
     box.className = "entry-scope";
-    box.innerHTML = "<b>当前项目：" + esc(state.project.name) + "</b><span class=\"scope-tip\">想法、规格与运行结果只保存在这个项目；切到别的项目会自动换成它自己的草稿。</span>";
+    box.innerHTML = "<b>当前项目：" + esc(state.project.name) + "</b><span class=\"scope-tip\">" +
+      esc(state.project.workspace_path || "此项目尚未绑定本地目录。可通过左侧「新建项目」打开绑定表单。") + "</span>";
   } else {
     box.className = "entry-scope warn";
-    box.innerHTML = "<b>未选择项目</b><span class=\"scope-tip\">可以先试跑，但输入和结果不会保存。点左侧项目或“新建项目”后，输入区才归属项目。</span>";
+    box.innerHTML = "<b>未选择项目</b><span class=\"scope-tip\">打开或新建本地工作区后可以进行需求分析和产品交付。</span>";
   }
 }
 
@@ -3655,33 +3970,91 @@ async function loadProjects() {
 function renderProjectList() {
   const box = $("#projectList");
   if (!state.projects.length) { box.innerHTML = '<div class="sidebar-empty">还没有项目。点击上方“新建项目”开始。</div>'; return; }
-  box.innerHTML = state.projects.map(p => `<button class="project-item ${state.project && p.id === state.project.id ? "on" : ""}" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>更新于 ${esc(formatLocalTime(p.updated_at))}</small></button>`).join("");
+  box.innerHTML = state.projects.map(p => `<div class="project-row"><button type="button" class="project-item ${state.project?.id === p.id ? "on" : ""}" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>更新于 ${esc(formatLocalTime(p.updated_at))}</small></button><button type="button" class="project-delete" data-id="${esc(p.id)}" aria-label="${esc("删除项目 " + p.name)}">删除</button></div>`).join("");
   box.querySelectorAll(".project-item").forEach(b => b.onclick = () => openProject(b.dataset.id, {showWorkflow: true}));
+  box.querySelectorAll(".project-delete").forEach(b => b.onclick = () => deleteProject(b));
   renderEntryScope();
+}
+async function deleteProject(button) {
+  const id = button.dataset.id;
+  const project = state.projects.find(p => p.id === id);
+  if (!project) return;
+  if (!window.confirm(`删除项目「${project.name}」？项目将从列表移除，平台记录会归档，本地工作区及其文件会保留。`)) return;
+  button.disabled = true;
+  try {
+    await api("/api/project/delete", {project_id: id});
+    state.projects = state.projects.filter(p => p.id !== id);
+    for (const kind of ["requirements", "delivery"]) {
+      localStorage.removeItem("se-workflow-session:" + id + ":" + kind);
+    }
+    if (state.project?.id === id) {
+      clearTimeout(entrySaveTimer);
+      entrySaveTimer = null;
+      state.project = null;
+      state.selectedContext = new Set();
+      state.runId = "";
+      state.runEventsCache = null;
+      state.execResult = null;
+      approvedRequirements = null;
+      for (const selector of ["#requirementsSession", "#execOutput", "#projectWorkflowHistory"]) {
+        $(selector).hidden = true;
+        $(selector).replaceChildren();
+      }
+      $("#filePreview").classList.remove("on");
+      $("#chatInput").value = "";
+      $('.tab[data-pane="workspace"]').disabled = true;
+      resetWorkflow();
+      restoreEntry(null);
+      updateChatButton();
+      switchTab("spec");
+      loadRuns();
+    }
+    renderProjectList();
+    renderEntryScope();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 function formatLocalTime(value) {
   if (!value) return "刚刚";
   try { return new Date(value).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}); }
   catch (_) { return value; }
 }
-async function createProject() {
+async function createProject(bindExisting = false) {
+  bindExisting = bindExisting === true;
   const input = $("#projectName"), name = input.value.trim();
-  if (!name) { input.focus(); return; }
+  const path = $("#workspacePath"), workspacePath = path.value.trim();
+  if (!workspacePath) { path.focus(); return; }
+  if (!bindExisting && !name) { input.focus(); return; }
   const btn = $("#createProjectBtn"); btn.disabled = true;
+  $("#bindWorkspaceBtn").disabled = true;
   try {
-    const data = await api("/api/projects", {name}); input.value = "";
+    const options = {workspace_path:workspacePath, create_workspace:$("#createWorkspace").checked};
+    const data = bindExisting
+      ? await api("/api/project/workspace", {project_id:state.project.id, ...options})
+      : await api("/api/projects", {name, ...options});
+    input.value = ""; path.value = ""; $("#createWorkspace").checked = false;
     $("#sidebarProjectCreate").classList.remove("on");
     await loadProjects();
     if (data.project) await openProject(data.project.id, {showWorkflow: true});
   } catch (e) { alert(e.message); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = false; $("#bindWorkspaceBtn").disabled = false; }
 }
 async function openProject(id, {showWorkflow = false} = {}) {
   try {
     // 切项目前先把当前项目的草稿落盘，避免“上一份输入被后一个项目盖掉”
     if (state.project && state.project.id !== id && entrySaveTimer) await flushEntrySave();
     const data = await api("/api/project?id=" + encodeURIComponent(id));
-    if (state.project?.id !== data.id) $("#execOutput").hidden = true;
+    if (!state.projects.some(p => p.id === id)) return;
+    if (state.project?.id !== data.id) {
+      $("#execOutput").hidden = true;
+      $("#requirementsSession").hidden = true;
+      $("#requirementsSession").replaceChildren();
+      approvedRequirements = null;
+      state.plannedSpecText = "";
+    }
     state.project = data; state.selectedContext = new Set();
     $('.tab[data-pane="workspace"]').disabled = false;
     renderProjectList(); renderProject(); renderEntryScope();
@@ -3702,7 +4075,8 @@ async function openProject(id, {showWorkflow = false} = {}) {
 async function saveWorkflow() {
   if (!state.project || !state.spec) return;
   const wf = {
-    spec_text: $("#specText").value,
+    spec_text: state.plannedSpecText || $("#specText").value,
+    requirements_id: approvedRequirements?.text === state.plannedSpecText ? approvedRequirements.id : "",
     config: {
       granularity: $("#granularity").value, strategy: $("#strategy").value,
       max_parallel: $("#maxParallel").value, per_role_wip_limit: $("#wipLimit").value,
@@ -3720,6 +4094,8 @@ async function saveWorkflow() {
 function restoreWorkflow(wf) {
   if (wf && wf.result && wf.result.spec) {
     $("#specText").value = wf.spec_text || "";
+    state.plannedSpecText = (wf.spec_text || "").trim();
+    approvedRequirements = wf.requirements_id ? {id:wf.requirements_id, text:state.plannedSpecText} : null;
     if (wf.config) {
       if (wf.config.granularity) $("#granularity").value = wf.config.granularity;
       if (wf.config.strategy) $("#strategy").value = wf.config.strategy;
@@ -3737,6 +4113,7 @@ function restoreWorkflow(wf) {
 }
 
 function resetWorkflow() {
+  state.plannedSpecText = "";
   state.spec = null; state.tasks = []; state.plan = null; state.coverage = null; state.validation = null; state.meta = null;
   state.planDiff = null; state.selected = null; state.impactReqId = null; state.simIndex = -1;
   $("#specText").value = "";
@@ -3749,7 +4126,7 @@ function resetWorkflow() {
 function renderProject() {
   const p = state.project; if (!p) return;
   $("#workspaceProjectName").textContent = p.name;
-  $("#workspaceProjectMeta").textContent = `${(p.files || []).length} 个文件 · 创建于 ${formatLocalTime(p.created_at)}`;
+  $("#workspaceProjectMeta").textContent = p.workspace_path || "尚未绑定本地工作区";
   $("#fileCount").textContent = (p.files || []).length;
   const files = $("#fileList");
   if (!(p.files || []).length) files.innerHTML = '<div class="hint">还没有文件。可以上传或新建文本文件。</div>';
@@ -3773,8 +4150,9 @@ async function previewFile(name) {
 }
 async function saveProjectFile(name, content) {
   if (!state.project) { alert("请先创建或选择一个项目"); return; }
-  const data = await api("/api/project/files", {project_id:state.project.id, name, content});
-  state.project = data.project; renderProject();
+  const projectId = state.project.id;
+  const data = await api("/api/project/files", {project_id:projectId, name, content});
+  if (state.project?.id === projectId) { state.project = data.project; renderProject(); }
 }
 async function createTextFile() {
   const input = $("#fileName"), name = input.value.trim();
@@ -3801,13 +4179,15 @@ async function sendProjectMessage() {
   if (!state.project || state.chatBusy) return;
   const input = $("#chatInput"), message = input.value.trim(); if (!message) return;
   state.chatBusy = true; updateChatButton();
+  const projectId = state.project.id;
   const oldMessages = state.project.messages || [];
   renderChat([...oldMessages, {role:"user", content:message, context_files:[...state.selectedContext]}, {role:"assistant", content:"正在思考…"}]);
   input.value = "";
   try {
-    const data = await api("/api/project/chat", {project_id:state.project.id, message, context_files:[...state.selectedContext]});
-    state.project = data.project; renderProject();
+    const data = await api("/api/project/chat", {project_id:projectId, message, context_files:[...state.selectedContext]});
+    if (state.project?.id === projectId) { state.project = data.project; renderProject(); }
   } catch (e) {
+    if (state.project?.id !== projectId) return;
     renderChat([...oldMessages, {role:"user", content:message, context_files:[...state.selectedContext]}, {role:"assistant", content:`发送失败：${e.message}`}]);
     input.value = message;
   } finally { state.chatBusy = false; updateChatButton(); }

@@ -21,6 +21,14 @@ class LLMError(Exception):
     pass
 
 
+class LLMPaymentRequired(LLMError):
+    pass
+
+
+class LLMTimeout(LLMError):
+    pass
+
+
 class IncompleteModelOutput(LLMError):
     pass
 
@@ -48,8 +56,13 @@ class DeepSeekClient:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:  # 4xx/5xx
             detail = e.read().decode("utf-8", "ignore")[:300]
-            raise LLMError(f"HTTP {e.code}: {detail}") from e
+            error_type = LLMPaymentRequired if e.code == 402 else LLMError
+            raise error_type(f"HTTP {e.code}: {detail}") from e
         except Exception as e:  # 网络、超时、解析
+            if isinstance(e, TimeoutError) or (
+                isinstance(e, urllib.error.URLError) and isinstance(e.reason, TimeoutError)
+            ):
+                raise LLMTimeout(f"模型请求超时：{e}") from e
             raise LLMError(f"调用失败：{e}") from e
 
     def chat(self, messages: List[Dict[str, str]], temperature: float = 0.2) -> str:

@@ -25,6 +25,11 @@ import time
 import traceback
 import uuid
 import datetime
+import io
+import ipaddress
+import shutil
+import zipfile
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -39,6 +44,9 @@ from config import (
 )
 from pipeline import Pipeline, simulate
 from executor import execute as execute_plan
+import delivery_workflow
+import local_workspace
+import requirements_workflow
 from idea_to_spec import (
     apply_choice_selections,
     converge_discussion_llm,
@@ -46,7 +54,7 @@ from idea_to_spec import (
     draft_from_idea,
     draft_from_idea_llm,
 )
-from llm import LLMError
+from llm import DeepSeekClient, LLMError
 from spec_parser import parse_spec
 import metrics
 import export
@@ -59,6 +67,9 @@ EXAMPLES = os.path.join(ROOT, "examples")
 PROJECTS = os.path.join(ROOT, "projects")
 
 _LOCK = threading.Lock()
+_WORKSPACE_LOCK = threading.Lock()
+_DIRECTORY_PICKER_LOCK = threading.Lock()
+_SESSION_LOCKS = tuple(threading.Lock() for _ in range(64))
 _LLM_CFG = load_llm_config()
 # 演示开关：只让"任务分解"走规则，而"想法→规格"仍然可用模型。
 # 规则分解 <0.05s 且条数可复现（39/43/64），适合现场演示；模型分解约 20s。
@@ -109,16 +120,17 @@ def _persist_trace(project_id, trace: dict, extra: dict = None) -> None:
         return
     try:
         pid = _project_id(project_id)
-        project = _read_project(pid)
         entry = dict(trace)
         if extra:
             entry.update(extra)
         entry["created_at"] = _now()
-        traces = project.setdefault("traces", [])
-        traces.append(entry)
-        project["traces"] = traces[-20:]
-        project["updated_at"] = _now()
-        _save_project(project)
+        with _WORKSPACE_LOCK:
+            project = _read_project(pid)
+            traces = project.setdefault("traces", [])
+            traces.append(entry)
+            project["traces"] = traces[-20:]
+            project["updated_at"] = _now()
+            _save_project(project)
     except Exception:
         pass
 
@@ -126,6 +138,8 @@ def _persist_trace(project_id, trace: dict, extra: dict = None) -> None:
 def _start_run(project_id, template: str, config: dict, label: str = ""):
     """开一次运行记录；观测出问题不能拖垮主流程，失败即返回 None。"""
     try:
+        if _project_deleted(project_id):
+            return None
         return RunRecorder.start(ROOT, project_id=project_id, template=template, config=config, label=label)
     except Exception:  # noqa: BLE001
         return None
@@ -397,11 +411,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ 基础响应
 
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, attachment: str = "") -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
         # 允许从其他 origin 调用（例如在内置预览面板、file:// 页面上打开界面）
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -431,17 +448,58 @@ class Handler(BaseHTTPRequestHandler):
         """跨源预检：POST + JSON 头会先发 OPTIONS，这里直接放行。"""
         self._send(204, b"", "text/plain; charset=utf-8")
 
+    def _local_request(self):
+        origin = self.headers.get("Origin")
+        authority = self.headers.get("Host", "")
+        host = urlparse("//" + authority).hostname
+        return (ipaddress.ip_address(self.client_address[0]).is_loopback
+                and host in {"127.0.0.1", "localhost", "::1"}
+                and (not origin or origin == "http://" + authority)
+                and self.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"})
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
         try:
+            if (path.startswith("/api/project") or path.startswith("/api/workflow-")) and not self._local_request():
+                return self._json({"ok": False, "error": "请从本机项目页面操作"}, 403)
+            if path in ("/api/workflow-history", "/api/project/spec"):
+                project = _read_project((query.get("id") or [""])[0])
+                if path == "/api/workflow-history":
+                    return self._json({"ok": True, "sessions": _workflow_history(project["id"])})
+                root = _bound_root(project)
+                if root is None:
+                    raise ValueError("请先绑定本地工作区")
+                file = local_workspace.file_path(root, local_workspace.SPEC_PATH)
+                if not file.exists():
+                    file = local_workspace.file_path(root, local_workspace.DELIVERY_SPEC_PATH)
+                if file.stat().st_size > 400_000:
+                    raise ValueError("工作区规格过大")
+                return self._json({"ok": True, "text": file.read_text(encoding="utf-8")})
             if path in ("/", "/index.html"):
                 return self._serve_file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
             if path == "/api/ping":
                 # 健康检查端点：前端页面加载时用它判断后端是否在线（探活），
                 # 返回 pid 便于开发期确认服务重启生效。已纳入①接口约定。
                 return self._json({"ok": True, "service": "se-workflow", "pid": os.getpid()})
+            if path in ("/api/workflow-session", "/api/workflow-artifacts"):
+                sid = (query.get("id") or [""])[0]
+                try:
+                    session_path = _session_path(sid)
+                    with _session_lock(sid):
+                        session = _read_json_file(str(session_path / "state.json"))
+                        if not session or _project_deleted(session.get("project_id")):
+                            return self._json({"ok": False, "error": "工作流会话不存在"}, 404)
+                        if path == "/api/workflow-session":
+                            return self._json(_session_view(session))
+                        state = session["state"]
+                        if session["kind"] != "delivery" or state["status"] != "delivered":
+                            return self._json({"ok": False, "error": "独立审查通过后才能下载交付物"}, 409)
+                        return self._send(200, _delivery_zip(session_path, state), "application/zip",
+                                          attachment="delivery-" + sid + ".zip")
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
             if path == "/api/config":
                 cfg = load_llm_config(ROOT)
                 return self._json(
@@ -459,11 +517,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"projects": _list_projects()})
             if path == "/api/project":
                 pid = _project_id((query.get("id") or [""])[0])
-                return self._json(_read_project(pid))
+                return self._json(_project_view(_read_project(pid)))
             if path == "/api/project/file":
                 pid = _project_id((query.get("id") or [""])[0])
-                name = os.path.basename((query.get("name") or [""])[0])
-                fp = os.path.join(_project_dir(pid), "files", name)
+                name = (query.get("name") or [""])[0]
+                fp = _project_file(_read_project(pid), name)
                 if not os.path.isfile(fp):
                     return self._json({"ok": False, "error": "文件不存在"}, 404)
                 with open(fp, "r", encoding="utf-8") as f:
@@ -473,6 +531,8 @@ class Handler(BaseHTTPRequestHandler):
                 raw_pid = (query.get("id") or [""])[0].strip()
                 build_id = (query.get("build_id") or [""])[0].strip()
                 if raw_pid:
+                    if _project_deleted(raw_pid):
+                        raise FileNotFoundError("项目已删除")
                     build_dir = os.path.join(_project_dir(_project_id(raw_pid)), "build")
                 elif re.fullmatch(r"[0-9a-f]{10}", build_id):
                     build_dir = os.path.join(PROJECTS, "_exec", build_id)
@@ -509,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     limit = 30
                 runs = list_runs(ROOT, pid, limit) if pid else list_all_runs(ROOT, limit)
+                runs = [run for run in runs if not _project_deleted(run.get("project_id"))]
                 return self._json({"ok": True, "runs": runs})
             if path == "/api/run":
                 run_id = (query.get("id") or [""])[0].strip()
@@ -536,6 +597,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")
             return self._json({"ok": False, "error": f"未知路径 {path}"}, 404)
+        except FileNotFoundError:
+            return self._json({"ok": False, "error": "项目或文件不存在"}, 404)
+        except ValueError as e:
+            return self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return self._json({"ok": False, "error": str(e)}, 500)
@@ -548,36 +613,82 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": str(e)}, 400)
 
         try:
+            if (path.startswith("/api/project") or path == "/api/workflow-session") and not self._local_request():
+                return self._json({"ok": False, "error": "请从本机项目页面操作"}, 403)
+            if path == "/api/project/pick-directory":
+                if not _DIRECTORY_PICKER_LOCK.acquire(blocking=False):
+                    return self._json({"ok": False, "error": "文件夹选择器已打开"}, 409)
+                try:
+                    return self._json({"ok": True, "path": local_workspace.choose_directory()})
+                finally:
+                    _DIRECTORY_PICKER_LOCK.release()
+            if path == "/api/workflow-session":
+                try:
+                    return self._json(_workflow_session(body))
+                except FileNotFoundError:
+                    return self._json({"ok": False, "error": "工作流会话不存在"}, 404)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except LLMError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 502)
+
             if path == "/api/projects":
                 name = str(body.get("name") or "").strip()[:80]
                 if not name:
                     return self._json({"ok": False, "error": "项目名称不能为空"}, 400)
-                pid = uuid.uuid4().hex
-                folder = _project_dir(pid)
-                os.makedirs(os.path.join(folder, "files"), exist_ok=False)
-                now = _now()
-                _write_json(os.path.join(folder, "project.json"), {"id": pid, "name": name, "created_at": now, "updated_at": now, "files": [], "messages": []})
-                return self._json({"ok": True, "project": _read_project(pid)})
+                with _WORKSPACE_LOCK:
+                    pid = uuid.uuid4().hex
+                    root = _register_workspace(body, pid) if "workspace_path" in body else None
+                    os.makedirs(os.path.join(_project_dir(pid), "files"), exist_ok=False)
+                    now = _now()
+                    project = {"id": pid, "name": name, "created_at": now, "updated_at": now, "files": [], "messages": []}
+                    if root:
+                        project["workspace_path"] = str(root)
+                    _save_project(project)
+                return self._json({"ok": True, "project": _project_view(project)})
+
+            if path == "/api/project/workspace":
+                with _WORKSPACE_LOCK:
+                    project = _read_project(body.get("project_id"))
+                    if project.get("workspace_path"):
+                        raise ValueError("项目已经绑定工作区")
+                    root = _register_workspace(body, project["id"])
+                    previous = Path(_project_dir(project["id"])) / "files"
+                    files = [file.name for file in previous.iterdir() if file.is_file()] if previous.is_dir() else []
+                    local_workspace.publish(root, previous, {}, files)
+                    project.update(workspace_path=str(root), updated_at=_now())
+                    _save_project(project)
+                return self._json({"ok": True, "project": _project_view(project)})
+
+            if path == "/api/project/delete":
+                pid = _project_id(body.get("project_id"))
+                try:
+                    with _WORKSPACE_LOCK:
+                        _delete_project(pid)
+                except FileNotFoundError:
+                    return self._json({"ok": False, "error": "项目不存在"}, 404)
+                return self._json({"ok": True})
 
             if path == "/api/project/files":
                 pid = _project_id(body.get("project_id"))
-                name = os.path.basename(str(body.get("name") or "").strip())[:120]
+                name = str(body.get("name") or "").strip()
                 content = body.get("content")
                 if not name or name in (".", "..") or not isinstance(content, str):
                     return self._json({"ok": False, "error": "文件名或内容无效"}, 400)
                 if len(content.encode("utf-8")) > 1_000_000:
                     return self._json({"ok": False, "error": "单个文件不能超过 1 MB"}, 413)
-                project = _read_project(pid)
-                fp = os.path.join(_project_dir(pid), "files", name)
-                with open(fp, "w", encoding="utf-8", newline="") as f:
-                    f.write(content)
-                if not any(x["name"] == name for x in project["files"]):
+                with _WORKSPACE_LOCK:
+                    project = _read_project(pid)
+                    fp = _project_file(project, name)
+                    if project.get("workspace_path") and fp.exists():
+                        raise ValueError("文件已存在，请在本地编辑或使用其他文件名")
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(content, encoding="utf-8", newline="")
+                    project["files"] = [entry for entry in project["files"] if entry["name"] != name]
                     project["files"].append({"name": name, "size": len(content.encode("utf-8")), "updated_at": _now()})
-                else:
-                    next(x for x in project["files"] if x["name"] == name).update({"size": len(content.encode("utf-8")), "updated_at": _now()})
-                project["updated_at"] = _now()
-                _save_project(project)
-                return self._json({"ok": True, "project": project})
+                    project["updated_at"] = _now()
+                    _save_project(project)
+                return self._json({"ok": True, "project": _project_view(project)})
 
             if path == "/api/project/chat":
                 pid = _project_id(body.get("project_id"))
@@ -586,12 +697,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "请输入消息"}, 400)
                 project = _read_project(pid)
                 wanted = set(body.get("context_files") or [])
-                known = {x["name"] for x in project["files"]}
+                known = {x["name"] for x in _project_view(project)["files"]}
                 if not wanted.issubset(known):
                     return self._json({"ok": False, "error": "所选上下文文件不存在"}, 400)
                 context = []
                 for name in sorted(wanted):
-                    with open(os.path.join(_project_dir(pid), "files", name), "r", encoding="utf-8") as f:
+                    with _project_file(project, name).open(encoding="utf-8") as f:
                         context.append(f"--- {name} ---\n{f.read()[:30000]}")
                 if not _LLM_CFG.available:
                     return self._json({"ok": False, "error": "项目聊天需要配置 DeepSeek API Key；项目文件和历史仍保存在本地。"}, 503)
@@ -610,19 +721,26 @@ class Handler(BaseHTTPRequestHandler):
                 _finish_trace(chat_trace, t_chat)
                 _persist_trace(pid, chat_trace, {"chars": len(answer)})
                 now = _now()
-                project.setdefault("messages", []).extend([
-                    {"role": "user", "content": message, "created_at": now, "context_files": sorted(wanted)},
-                    {"role": "assistant", "content": answer, "created_at": _now(), "context_files": []},
-                ])
-                project["messages"] = project["messages"][-100:]
-                project["updated_at"] = _now()
-                _save_project(project)
-                return self._json({"ok": True, "project": project})
+                with _WORKSPACE_LOCK:
+                    project = _read_project(pid)
+                    project.setdefault("messages", []).extend([
+                        {"role": "user", "content": message, "created_at": now, "context_files": sorted(wanted)},
+                        {"role": "assistant", "content": answer, "created_at": _now(), "context_files": []},
+                    ])
+                    project["messages"] = project["messages"][-100:]
+                    project["updated_at"] = _now()
+                    _save_project(project)
+                return self._json({"ok": True, "project": _project_view(project)})
 
             if path == "/api/run":
                 text = (body.get("spec_text") or "").strip()
                 if not text:
                     return self._json({"ok": False, "error": "规格内容为空"}, 400)
+                if body.get("requirements_id"):
+                    try:
+                        text = _approved_spec(body["requirements_id"], text, body.get("project_id") or "")
+                    except ValueError as exc:
+                        return self._json({"ok": False, "error": str(exc)}, 400)
                 if body.get("require_complete_spec"):
                     try:
                         parsed = parse_spec(text)
@@ -724,6 +842,8 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         return self._json({"ok": False, "error": "项目编号无效"}, 400)
                 if pid:
+                    if _project_deleted(pid):
+                        return self._json({"ok": False, "error": "项目已删除"}, 404)
                     out_dir = os.path.join(_project_dir(pid), "build")
                 else:
                     out_dir = os.path.join(PROJECTS, "_exec", uuid.uuid4().hex[:10])
@@ -796,10 +916,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "workflow 数据无效"}, 400)
                 if len(json.dumps(wf, ensure_ascii=False).encode("utf-8")) > 4_000_000:
                     return self._json({"ok": False, "error": "工作流快照过大"}, 413)
-                project = _read_project(pid)
-                project["workflow"] = wf
-                project["updated_at"] = _now()
-                _save_project(project)
+                with _WORKSPACE_LOCK:
+                    project = _read_project(pid)
+                    project["workflow"] = wf
+                    project["updated_at"] = _now()
+                    _save_project(project)
                 return self._json({"ok": True})
 
             if path == "/api/project/entry":
@@ -810,13 +931,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "entry 数据无效"}, 400)
                 if len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) > 2_000_000:
                     return self._json({"ok": False, "error": "输入草稿过大"}, 413)
-                project = _read_project(pid)
-                project["entry"] = entry
-                project["updated_at"] = _now()
-                _save_project(project)
+                with _WORKSPACE_LOCK:
+                    project = _read_project(pid)
+                    project["entry"] = entry
+                    project["updated_at"] = _now()
+                    _save_project(project)
                 return self._json({"ok": True})
 
             return self._json({"ok": False, "error": f"未知路径 {path}"}, 404)
+        except (OSError, ValueError) as e:
+            return self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return self._json({"ok": False, "error": f"服务端异常：{e}"}, 500)
@@ -827,6 +951,218 @@ class Handler(BaseHTTPRequestHandler):
         with open(fp, "rb") as f:
             # _send 自带 Cache-Control: no-store，页面迭代后刷新即生效
             self._send(200, f.read(), ctype)
+
+
+def _session_path(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{32}", sid):
+        raise ValueError("工作流会话编号无效")
+    return Path(PROJECTS) / "_workflow" / sid
+
+
+def _session_lock(sid):
+    return _SESSION_LOCKS[int(sid[:8], 16) % len(_SESSION_LOCKS)]
+
+
+def _session_view(session):
+    state = session["state"]
+    if session["kind"] == "delivery":
+        state = {key: value for key, value in state.items()
+                 if key not in {"spec_text", "worker_drafts", "batch_outputs", "review_checkpoint", "acceptance_repair"}}
+        if checkpoint := session["state"].get("review_checkpoint"):
+            state["review_progress"] = {"completed": checkpoint["completed"], "remaining": len(checkpoint["pending"])}
+        if repair := session["state"].get("acceptance_repair"):
+            state["acceptance_remaining"] = len(repair["pending"])
+        if state.get("model_retry_stage"):
+            state["can_retry_model"] = True
+        elif delivery_workflow.payment_retry_stage(state):
+            state["can_retry_payment"] = True
+            if not state.get("payment_retry_stage"):
+                state["question"] = delivery_workflow.PAYMENT_QUESTION
+        elif reason := delivery_workflow.review_retry_reason(state):
+            state["can_retry_review"] = True
+            state["question"] = f"本轮审查受{reason}影响。请重新审查已完成的产物。"
+        elif delivery_workflow.can_resume_acceptance_review(session["state"]):
+            state["can_resume_acceptance_review"] = True
+            state["question"] = "可以保留已完成的任务，先核对并补登记验收证据。"
+        elif delivery_workflow.can_retry_acceptance(state):
+            state["can_retry_acceptance"] = True
+            if state["question"] == "当前修复未通过。请补充处理意见以继续。":
+                state["question"] = "上一批任务的验收参数无效，可以重试当前批次。"
+    return {"ok": True, **{key: value for key, value in session.items() if key != "baseline"}, "state": state}
+
+
+def _workflow_history(pid):
+    history = []
+    for file in (Path(PROJECTS) / "_workflow").glob("*/state.json"):
+        session = _read_json_file(str(file))
+        if not session or session.get("project_id") != pid:
+            continue
+        state = session["state"]
+        history.append({"id": session["id"], "kind": session["kind"], "run_id": session["run_id"],
+                        "status": "publish" if session.get("publish_error") else state.get("phase") or state["status"],
+                        "spec_version": state.get("spec_version"), "requirements_id": session.get("requirements_id"),
+                        "updated_at": session.get("updated_at") or datetime.datetime.fromtimestamp(
+                            file.stat().st_mtime, datetime.timezone.utc).isoformat()})
+    return sorted(history, key=lambda item: item["updated_at"], reverse=True)
+
+
+def _delivery_zip(path, state):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, artifact in local_workspace.tracked_files(path / "workspace"):
+            zipped.write(artifact, name)
+        zipped.writestr(".se-workflow/verification.json", json.dumps(
+            {key: state[key] for key in ("spec_version", "criteria", "checks", "history")}, ensure_ascii=False, indent=2))
+    return stream.getvalue()
+
+
+def _approved_spec(sid, spec_text, pid, workspace=None):
+    approved = _read_json_file(str(_session_path(sid) / "state.json"))
+    if (not approved or approved["kind"] != "requirements" or approved["project_id"] != pid
+            or approved["state"]["phase"] != "approved" or approved["state"]["draft"].strip() != spec_text):
+        raise ValueError("设计规格尚未审查通过，或内容已修改")
+    if workspace and approved.get("workspace_path"):
+        file = local_workspace.file_path(workspace, local_workspace.SPEC_PATH)
+        if not approved.get("publication") or not file.is_file() or file.read_text(encoding="utf-8").strip() != spec_text:
+            raise ValueError("工作区没有这版已审查规格。请先写回规格，或读取磁盘上的当前版本重新编排")
+    return approved["state"]["draft"]
+
+
+def _workflow_session(body):
+    if not isinstance(body, dict):
+        raise ValueError("工作流输入应为 JSON 对象")
+    sid = body.get("id") or uuid.uuid4().hex
+    path = _session_path(sid)
+    with _session_lock(sid):
+        if body.get("id"):
+            session = _read_json_file(str(path / "state.json"))
+            if not session or _project_deleted(session.get("project_id")):
+                raise FileNotFoundError(sid)
+            if body.get("revision") != session["revision"]:
+                return {**_session_view(session), "stale": True}
+        else:
+            kind = body.get("kind")
+            pid = _project_id(body["project_id"]) if body.get("project_id") else ""
+            project = _read_project(pid) if pid else {}
+            workspace = _bound_root(project)
+            requirements_id = body.get("requirements_id") or ""
+            baseline = {}
+            if kind == "requirements":
+                state = requirements_workflow.start(str(body.get("idea") or ""), _int_or_zero(body.get("max_rounds", 2)) or 2)
+                if workspace:
+                    spec_file = local_workspace.file_path(workspace, local_workspace.SPEC_PATH)
+                    baseline[local_workspace.SPEC_PATH] = local_workspace.digest(spec_file)
+            elif kind == "delivery":
+                spec_text = str(body.get("spec_text") or "").strip()
+                if not spec_text or len(spec_text) > 100_000:
+                    raise ValueError("请提交有效的设计规格")
+                if requirements_id:
+                    spec_text = _approved_spec(requirements_id, spec_text, pid, workspace)
+                tpl, dcfg, ocfg = _template_merged_cfgs(body)
+                web_product = (tpl or {}).get("key", "web-app") == "web-app"
+                with _LOCK:
+                    if isinstance(body.get("tasks"), list) and body["tasks"]:
+                        result = _PIPELINE.reorchestrate({"spec": parse_spec(spec_text).to_dict(),
+                                                        "tasks": body["tasks"], "plan": body.get("plan")}, ocfg)
+                    else:
+                        result = _PIPELINE.run(spec_text, dcfg, ocfg)
+                    if workspace and result.get("ok"):
+                        result = delivery_workflow.add_product_verification(result, _PIPELINE, ocfg, web_product)
+                if not result.get("ok"):
+                    raise ValueError(result.get("error") or "无法生成任务计划")
+                state = delivery_workflow.start(spec_text, result, allow_tests=body.get("allow_tests") is True,
+                                                require_product_checks=bool(workspace),
+                                                web_product=web_product)
+                root = path / "workspace"
+                root.mkdir(parents=True)
+                if workspace:
+                    try:
+                        with _WORKSPACE_LOCK:
+                            baseline, state["files"] = local_workspace.snapshot(workspace, root)
+                    except (OSError, ValueError):
+                        shutil.rmtree(path)
+                        raise
+                    current_spec = root / local_workspace.SPEC_PATH
+                    matches = (local_workspace.SPEC_PATH in state["files"]
+                               and current_spec.read_text(encoding="utf-8").strip() == spec_text.strip())
+                    state["spec_relative"] = local_workspace.SPEC_PATH if matches else local_workspace.DELIVERY_SPEC_PATH
+                    rel = state["spec_relative"]
+                    spec_copy = local_workspace.file_path(root, rel)
+                    spec_copy.parent.mkdir(parents=True, exist_ok=True)
+                    if rel != local_workspace.SPEC_PATH:
+                        spec_copy.write_text(spec_text + "\n", encoding="utf-8", newline="")
+                    state["files"][rel] = []
+                elif pid:
+                    source_dir = Path(_project_dir(pid)) / "files"
+                    if source_dir.is_dir():
+                        for source in source_dir.iterdir():
+                            if source.is_file() and not source.is_symlink() and not source.name.startswith("."):
+                                rel, target = delivery_workflow._path(root, source.name)
+                                target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+                                state["files"][rel] = []
+                state["orchestrate"] = ocfg.to_dict()
+            else:
+                raise ValueError("工作流类型无效")
+            if kind == "requirements":
+                state["template"] = body.get("template") or ""
+            if _project_deleted(pid):
+                raise FileNotFoundError("项目已删除")
+            rec = _start_run(pid, str(body.get("template") or kind), {}, kind)
+            session = {"id": sid, "project_id": pid, "kind": kind, "revision": 0, "state": state,
+                       "run_id": rec.run_id if rec else "", "requirements_id": requirements_id,
+                       "workspace_path": str(workspace) if workspace else "", "baseline": baseline, "updated_at": _now()}
+            _write_json(str(path / "state.json"), session)
+            if kind == "delivery":
+                if rec:
+                    rec.save_artifact("delivery-spec.json", {"version": state["spec_version"], "text": spec_text})
+                    rec.save_artifact("tasks.json", state["tasks"])
+                    rec.save_artifact(f'plan_v{state["plan"]["version"]}.json', state["plan"])
+                return _session_view(session)
+        state = session["state"]
+        answer = str(body.get("answer") or "").strip()
+        if len(answer) > 100_000:
+            raise ValueError("答复过长")
+        rec, _ = _attach_run(session["run_id"])
+        available = _LLM_CFG.available and (session["kind"] == "requirements" or not _RULE_EXECUTE)
+        client = DeepSeekClient(_LLM_CFG) if available else None
+        if session["kind"] == "requirements":
+            requirements_workflow.advance(state, client, answer)
+            phase = state["phase"]
+            if phase == "approved" and rec:
+                rec.save_artifact("approved-spec.json", {"version": state["spec_version"], "text": state["draft"]})
+        else:
+            delivery_workflow.advance(state, path / "workspace", Pipeline(), _orchestrate_cfg(state["orchestrate"]),
+                                      client, rec, answer, allow_tests=body.get("allow_tests") is True)
+            phase = state["status"]
+        if phase in {"approved", "delivered"} and session.get("workspace_path") and not session.get("publication"):
+            try:
+                with _WORKSPACE_LOCK:
+                    if _project_deleted(session.get("project_id")):
+                        raise FileNotFoundError("项目已删除")
+                    root = _bound_root(session)
+                    if phase == "approved":
+                        staged = path / "workspace"
+                        file = staged / local_workspace.SPEC_PATH
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_text(state["draft"].strip() + "\n", encoding="utf-8", newline="")
+                        names = [local_workspace.SPEC_PATH]
+                    else:
+                        staged = path / "workspace"
+                        names = sorted({name for name, owners in state["files"].items() if owners}
+                                       | {state["spec_relative"]})
+                    local_workspace.publish(root, staged, session["baseline"], names)
+                session.pop("publish_error", None)
+                session["publication"] = {"files": names, "time": _now()}
+            except (OSError, ValueError) as exc:
+                session["publish_error"] = str(exc)
+                phase = "publish"
+        session["revision"] += 1
+        session["updated_at"] = _now()
+        _write_json(str(path / "state.json"), session)
+        _emit_run(rec, "workflow.step", stage=session["kind"], data={"phase": phase, "revision": session["revision"]})
+        if phase in {"approved", "delivered"}:
+            _finish_run(rec, "ok")
+        return _session_view(session)
 
 
 def _now() -> str:
@@ -842,6 +1178,74 @@ def _project_id(value) -> str:
 
 def _project_dir(pid: str) -> str:
     return os.path.join(PROJECTS, _project_id(pid))
+
+
+def _project_deleted(pid) -> bool:
+    return bool(isinstance(pid, str) and re.fullmatch(r"[0-9a-f]{32}", pid)
+                and (Path(PROJECTS) / "_deleted" / pid).is_dir())
+
+
+def _delete_project(pid):
+    pid = _project_id(pid)
+    if _project_deleted(pid):
+        return
+    root = Path(PROJECTS).resolve()
+    project = root / pid
+    archive = root / "_deleted"
+    if project.resolve() != project or archive.resolve() != archive:
+        raise ValueError("平台项目数据目录路径无效")
+    _read_project(pid)
+    archive.mkdir(exist_ok=True)
+    project.rename(archive / pid)
+
+
+def _register_workspace(body, pid):
+    root = local_workspace.directory(body.get("workspace_path"), create=False) if not body.get("create_workspace") else None
+    candidate = root or Path(str(body.get("workspace_path") or "")).resolve()
+    internal = Path(PROJECTS).resolve()
+    if candidate.is_relative_to(internal) or internal.is_relative_to(candidate):
+        raise ValueError("请选择独立于平台数据目录的项目文件夹")
+    for project in _list_projects():
+        if project["id"] == pid or not project.get("workspace_path"):
+            continue
+        other = Path(project["workspace_path"])
+        if candidate.is_relative_to(other) or other.is_relative_to(candidate):
+            raise ValueError("该目录与另一个项目的工作区重叠")
+    return root or local_workspace.directory(body.get("workspace_path"), create=True)
+
+
+def _bound_root(project):
+    stored = project.get("workspace_path")
+    if not stored:
+        return None
+    root = local_workspace.directory(stored)
+    if root != Path(stored):
+        raise ValueError("工作区路径已指向其他目录")
+    return root
+
+
+def _project_file(project, name):
+    root = _bound_root(project) or Path(_project_dir(project["id"])) / "files"
+    return local_workspace.file_path(root, name)
+
+
+def _project_view(project):
+    root = _bound_root(project)
+    if not root:
+        return project
+    files = []
+    for name, file in local_workspace.tracked_files(root):
+        if len(files) >= 500:
+            break
+        size = file.stat().st_size
+        if size > 1_000_000:
+            continue
+        try:
+            if "\0" not in file.read_text(encoding="utf-8"):
+                files.append({"name": name, "size": size})
+        except UnicodeDecodeError:
+            continue
+    return {**project, "files": files}
 
 
 def _int_or_zero(value) -> int:
@@ -880,7 +1284,7 @@ def _save_project(project: dict) -> None:
 
 def _read_project(pid: str) -> dict:
     path = os.path.join(_project_dir(pid), "project.json")
-    if not os.path.isfile(path):
+    if _project_deleted(pid) or not os.path.isfile(path):
         raise FileNotFoundError("项目不存在")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -893,7 +1297,7 @@ def _list_projects() -> list:
     for pid in os.listdir(PROJECTS):
         try:
             project = _read_project(pid)
-            result.append({k: project.get(k) for k in ("id", "name", "created_at", "updated_at")})
+            result.append({k: project.get(k) for k in ("id", "name", "created_at", "updated_at", "workspace_path")})
         except (ValueError, OSError, json.JSONDecodeError):
             continue
     return sorted(result, key=lambda x: x.get("updated_at") or "", reverse=True)

@@ -1,0 +1,1404 @@
+"""Tool-based implementation, independent verification, and bounded repair."""
+from __future__ import annotations
+
+import ast
+import copy
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from executor import MAX_FILE_BYTES, _safe_relpath, _template_content, detect_project_kind, plan_task_file
+from llm import IncompleteModelOutput, LLMError, LLMPaymentRequired, LLMTimeout
+from local_workspace import file_path
+from pipeline import _emit
+import product_checks
+from requirements_workflow import ask
+
+TOOL_CALL_LIMIT = 18
+TOOL_CONTINUATION_LIMIT = 6
+REPAIR_PLAN_ATTEMPTS = 3
+MAX_WORKER_CHECKS = 256
+MAX_REPEATED_READS = 3
+REVIEW_SOURCE_CHARS = 12_000
+REVIEW_EVIDENCE_BATCH = 24
+ACCEPTANCE_REPAIR_BATCH = 8
+TOOL_ACTIONS = {"list", "read", "read_many", "read_spec", "write", "shell", "command", "criterion", "criteria", "finish", "blocked"}
+READ_ACTIONS = ("list", "read", "read_many", "read_spec")
+
+
+class ToolCallLimit(ValueError):
+    pass
+
+
+class InvalidAcceptanceCheck(ValueError):
+    pass
+
+
+class WorkerFailure(ValueError):
+    def __init__(self, error, transcript):
+        super().__init__(str(error))
+        self.reason = "tool_limit" if isinstance(error, ToolCallLimit) else "execution_error"
+        if isinstance(error, LLMPaymentRequired):
+            self.reason = "payment_required"
+        elif isinstance(error, LLMTimeout):
+            self.reason = "model_timeout"
+        elif isinstance(error, InvalidAcceptanceCheck):
+            self.reason = "invalid_acceptance_check"
+        self.actions = [item["action"]["action"] if isinstance(item["action"]["action"], str)
+                        and item["action"]["action"] in TOOL_ACTIONS else "unknown" for item in transcript]
+
+
+def _tools_context(state):
+    return {"tool_call_limit": TOOL_CALL_LIMIT, "syntax_command": "syntax",
+            "commands_authorized": state["allow_tests"],
+            "allowed_project_commands": product_checks.available_executables() if state["allow_tests"] else []}
+
+
+def add_product_verification(result, pipeline, cfg, web_product):
+    tasks = result["tasks"]
+    used_ids = {task["task_id"] for task in tasks}
+    index = len(tasks) + 1
+    while f"T-{index:02}" in used_ids:
+        index += 1
+    final_task = {
+        "task_id": f"T-{index:02}", "title": "完整产品验收", "module": "交付", "kind": "test",
+        "suggested_role": "qa", "estimate_days": 1, "priority": "P0", "status": "ready",
+        "description": "汇总项目测试，验证从干净副本启动和真实业务行为，维护项目检查清单和启动说明。"
+                       + ("使用真实浏览器完成页面、接口与数据联调。" if web_product else ""),
+        "deliverable": "workflow-checks.json、项目验收脚本和 README.md",
+        "acceptance_criteria": ["按启动说明准备并启动应用，关键业务操作通过"],
+        "depends_on": [task["task_id"] for task in tasks],
+        "source_refs": [{"req_id": req["req_id"], "section": req.get("section", ""),
+                         "line": req.get("line", 0), "quote": req["text"]} for req in result["spec"]["requirements"]],
+        "origin": "rule",
+        "product_verification": True,
+    }
+    planned = pipeline.reorchestrate({**result, "tasks": [*tasks, final_task]}, cfg)
+    if planned.get("ok"):
+        planned["product_verification_id"] = final_task["task_id"]
+    return planned
+
+
+def start(spec_text, result, allow_tests=False, require_product_checks=False, web_product=False):
+    spec = result["spec"]
+    tasks = copy.deepcopy(result["tasks"])
+    criteria = []
+    for task in tasks:
+        tid = task["task_id"]
+        criteria.extend(_criterion(f"{tid}-AC{i}", tid, text, "plan", task.get("source_refs", []))
+                        for i, text in enumerate(task["acceptance_criteria"], 1))
+    criteria.extend(_criterion(f"SPEC-AC{i}", "", text, "spec", [])
+                    for i, text in enumerate(spec["acceptance"], 1))
+    return {"status": "execute", "spec_text": spec_text, "spec_version": hashlib.sha256(spec_text.encode()).hexdigest(),
+            "spec": spec, "tasks": tasks, "plan": result["plan"], "criteria": criteria, "checks": {},
+            "cycle": 1, "batch": 0, "done": [], "issues": [], "history": [], "files": {}, "changes": {},
+            "question": "", "answer": "", "allow_tests": allow_tests,
+            "require_product_checks": require_product_checks, "web_product": web_product,
+            "product_verification_id": result.get("product_verification_id")}
+
+
+def _criterion(identifier, tid, text, source, refs):
+    return {"id": identifier, "task_id": tid, "text": text, "origin": source, "source_refs": refs,
+            "method": "审查证据", "expected": text}
+
+
+def _context(state, task=None):
+    spec = state["spec"]
+    result = {"spec_version": state["spec_version"], "product": spec["product"], "goal": spec["goal"],
+              "constraints": spec["constraints"], "specification": spec, "issues": state["issues"],
+              "user_answer": state["answer"], "workspace_files": sorted(state["files"])[:500]}
+    if task:
+        refs = {ref["req_id"] for ref in task.get("source_refs", [])}
+        result.update(task=task, requirements=[r for r in spec["requirements"] if r["req_id"] in refs],
+                      criteria=[c for c in state["criteria"] if not c["task_id"] or c["task_id"] == task["task_id"]],
+                      issues=[issue for issue in state["issues"] if issue.get("reason") != "model_timeout"
+                              and (not issue["task_ids"] or task["task_id"] in issue["task_ids"])])
+    else:
+        result.update(requirements=spec["requirements"], criteria=state["criteria"])
+    return result
+
+
+def _path(root, value):
+    rel = _safe_relpath(value)
+    if not rel:
+        raise ValueError("无效的工作区路径")
+    return rel, file_path(root, rel)
+
+
+def _shell(check, source, suffix):
+    """Run a fixed validation command without invoking content as a shell script."""
+    if check != "syntax":
+        raise ValueError("可用命令为 syntax")
+    # Isolated Python ignores PYTHONIOENCODING. Decode piped source explicitly.
+    if suffix == ".py":
+        args = [sys.executable, "-I", "-S", "-c",
+                "import sys; compile(sys.stdin.buffer.read().decode('utf-8'), '<artifact>', 'exec')"]
+    elif suffix == ".js":
+        node = shutil.which("node")
+        if not node:
+            return {"ok": False, "detail": "Node.js 不可用，无法检查 JavaScript"}
+        args = [node, "--check", "-"]
+    elif suffix == ".json":
+        args = [sys.executable, "-I", "-S", "-c", "import json,sys; json.loads(sys.stdin.buffer.read().decode('utf-8'))"]
+    else:
+        return {"ok": False, "detail": "该文件类型没有语法命令"}
+    env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
+    with tempfile.TemporaryDirectory() as cwd:
+        proc = subprocess.run(args, input=source.encode("utf-8"), capture_output=True, timeout=10, cwd=cwd, env=env)
+    detail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace")
+    return {"ok": proc.returncode == 0, "detail": detail[-1500:] or "语法检查通过"}
+
+
+def _worker(state, task, root, client, number):
+    draft = state.get("worker_drafts", {}).get(task["task_id"], {})
+    files, checks, transcript = copy.deepcopy((draft.get("files", {}), draft.get("checks", []), draft.get("transcript", [])))
+    try:
+        try:
+            return _run_worker(state, task, root, client, number, transcript, files, checks, TOOL_CALL_LIMIT)
+        except ToolCallLimit:
+            if not files:
+                raise
+            return _run_worker(state, task, root, client, number, transcript, files, checks, TOOL_CONTINUATION_LIMIT)
+    except (ValueError, LLMError, OSError, subprocess.TimeoutExpired) as error:
+        failure = WorkerFailure(error, transcript)
+        if isinstance(error, (LLMTimeout, InvalidAcceptanceCheck)):
+            failure.draft = {"files": files, "checks": checks, "transcript": transcript}
+        raise failure from error
+
+
+def _worker_checks(state, task, root, actions, files=None):
+    if not isinstance(actions, list) or len(actions) > MAX_WORKER_CHECKS:
+        raise InvalidAcceptanceCheck(f"checks 必须是数组，每个任务最多登记 {MAX_WORKER_CHECKS} 项不同检查")
+    checks = []
+    tid = task["task_id"]
+    methods = ("contains", "python_symbol", "json_key", "unit_test", "project_command", "syntax")
+    for index, action in enumerate(actions):
+        field = f"checks[{index}]"
+        if not isinstance(action, dict):
+            raise InvalidAcceptanceCheck(f"{field} 必须是对象")
+        check, expected, criterion_id = (action.get(key) for key in ("check", "expected", "id"))
+        if check not in methods:
+            raise InvalidAcceptanceCheck(f"{field}.check 必须是 {'、'.join(methods)} 之一")
+        if not isinstance(expected, str) or not expected.strip():
+            raise InvalidAcceptanceCheck(f"{field}.expected 必须是非空字符串，unit_test 使用完整测试方法 ID")
+        try:
+            rel, _ = _path(root, action.get("path"))
+        except ValueError as exc:
+            raise InvalidAcceptanceCheck(f"{field}.path 无效，须提供工作区内的相对文件路径") from exc
+        if check in ("unit_test", "project_command"):
+            expected = expected.strip()
+        if check == "unit_test":
+            parts = expected.split(".")
+            if (len(parts) < 3 or not all(part.isidentifier() for part in parts)
+                    or ".".join(parts[:-2]) != _test_module(rel)):
+                raise InvalidAcceptanceCheck(
+                    f"{field}.expected 须填写与 path 对应的完整 unittest ID，例如 test_home.HomeTest.test_status"
+                )
+        if check == "project_command":
+            if rel != product_checks.MANIFEST:
+                raise InvalidAcceptanceCheck(f"{field}.path 须填写 {product_checks.MANIFEST}")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", expected):
+                raise InvalidAcceptanceCheck(f"{field}.expected 须填写清单中的命令 ID，例如 smoke")
+        if check == "syntax" and (expected != "syntax" or Path(rel).suffix.lower() not in {".py", ".js", ".json"}):
+            raise InvalidAcceptanceCheck(f"{field}.expected 须填写 syntax，且 path 必须是可检查的代码或 JSON 文件")
+        if files is not None:
+            try:
+                _, _, source = _worker_file(state, root, files, rel)
+                if source is None:
+                    raise ValueError("文件尚不存在，须先写入或选择已有文件")
+                if check == "unit_test":
+                    classes = (node for node in ast.parse(source).body if isinstance(node, ast.ClassDef))
+                    ids = {f"{_test_module(rel)}.{cls.name}.{method.name}" for cls in classes for method in cls.body
+                           if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test")}
+                    if expected not in ids:
+                        raise ValueError("该文件未声明此测试方法，可选 ID：" + "、".join(sorted(ids)[:30]))
+                elif check == "project_command":
+                    ids = _command_ids(source)
+                    if expected not in ids:
+                        raise ValueError("清单未声明该验收命令，可选 ID：" + "、".join(sorted(ids)))
+            except (OSError, ValueError, SyntaxError) as exc:
+                raise InvalidAcceptanceCheck(f"{field} {rel}：{exc}") from exc
+        known = next((c for c in state["criteria"] if c["id"] == criterion_id and c["task_id"] in (tid, "")), None)
+        label = action.get("text")
+        if criterion_id not in (None, "") and known is None:
+            raise InvalidAcceptanceCheck(f"{field}.id 必须引用本任务或规格已有的验收条件")
+        if known is None and (not isinstance(label, str) or not label.strip()):
+            raise InvalidAcceptanceCheck(f"{field}.text 必须为新增验收条件提供说明")
+        key = known["id"] if known else f"{tid}-EXEC-{hashlib.sha256(label.strip().encode()).hexdigest()[:10]}"
+        checks.append({"criterion": known or _criterion(key, tid, label.strip(), "executor", task.get("source_refs", [])),
+                       "task_id": tid, "path": rel, "method": check, "expected": expected})
+    return checks
+
+
+def _command_ids(source):
+    data = json.loads(source)
+    entries = data.get("commands") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("命令清单需要 commands 数组")
+    return {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+            and entry.get("kind") in {"unit", "smoke", "browser"}}
+
+
+def _worker_history(transcript):
+    """Keep the latest copy of each identical read result in the model context."""
+    history = []
+    seen = set()
+    for entry in reversed(transcript[-14:]):
+        action = entry["action"]
+        if action["action"] in READ_ACTIONS:
+            key = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+            if key in seen:
+                entry = {**entry, "result": "同一读取结果见后面的记录"}
+            else:
+                seen.add(key)
+        history.append(entry)
+    return list(reversed(history))
+
+
+def _worker_file(state, root, files, value):
+    rel, path = _path(root, value)
+    content = files.get(rel)
+    if content is None and rel in state["files"] and path.is_file():
+        content = path.read_text(encoding="utf-8")
+    return rel, path, content
+
+
+def _ask_with_timeout_retry(client, role, instruction, context):
+    try:
+        return ask(client, role, instruction, context)
+    except LLMTimeout:
+        return ask(client, role, instruction, context)
+
+
+def _read_streak(transcript):
+    reads, repeats = {}, 0
+    for entry in transcript:
+        if entry["action"]["action"] not in READ_ACTIONS:
+            reads.clear()
+            repeats = 0
+            continue
+        action = entry["action"]
+        if action["action"] == "read_many":
+            results = entry.get("result")
+            if not isinstance(results, dict):
+                continue
+        elif action["action"] == "read":
+            results = {action.get("path"): entry.get("result")}
+        else:
+            results = {json.dumps(action, ensure_ascii=False, sort_keys=True): entry.get("result")}
+        if any(key not in reads or reads[key] != result for key, result in results.items()):
+            repeats = 0
+            reads.update(results)
+        else:
+            repeats += 1
+    return repeats
+
+
+def _run_worker(state, task, root, client, number, transcript, files, added, budget):
+    tid = task["task_id"]
+    kind = detect_project_kind(state["spec_text"])
+    main = plan_task_file(task, number, kind)
+    if not client:
+        return {main: _template_content(task, main, kind)}, [], []
+    if state.get("require_product_checks"):
+        verification = (
+            '完整产品验收任务维护 workflow-checks.json，格式为 '
+            '{"commands":[{"id":"unit","kind":"unit","argv":["python","-m","unittest","discover","-s","tests"]}]}。'
+            '可按顺序加入 setup、build，必须有 unit 和 smoke。smoke 要在干净副本启动真实应用并检查关键行为，'
+            '随后关闭进程。网页应用还必须有 browser 命令，使用真实浏览器从页面验证公开的关键流程及规格要求的持久化。'
+            '命令 ID 保持 unit、smoke、browser，便于其他任务引用。README.md 包含依赖、数据初始化、启动和测试步骤。'
+            '用 project_command 验收时，path 填 workflow-checks.json，expected 填命令 ID。'
+        )
+        if tid != state["product_verification_id"]:
+            verification += "本任务实现和测试分配给你的功能。引用项目命令前，清单必须已有该命令。"
+    else:
+        verification = '测试任务提交 tests/test_*.py 标准库 unittest 用例。行为验收用 unit_test，expected 为完整测试 ID。'
+    tools = _tools_context(state)
+    continued = bool(transcript)
+    check_error = next((entry["check_error"] for entry in reversed(transcript) if "check_error" in entry), "")
+    context = _context(state, task)
+    full_spec = context.pop("specification")
+    for index in range(budget):
+        final_turn = index == budget - 1
+        repeated_reads = _read_streak(transcript)
+        guidance = ""
+        if repeated_reads:
+            guidance += " 已多次读取相同内容，请用现有上下文写入实现、登记检查或说明具体阻塞。"
+        if final_turn:
+            guidance += " 这是提交专用调用，只允许返回 finish 或 blocked。剩余验收检查可放进 finish.checks。"
+        elif not files:
+            guidance += " 尚无暂存文件，请尽快 write，finish 需要至少一个文件。"
+        action = _ask_with_timeout_retry(client, f"执行 Agent {tid}",
+                     '用工具完成任务。每次只返回一个 action。list；read(path)；'
+                     'read_many(paths=[最多 4 个相关文件的路径])；read_spec(requirement_id，'
+                     '省略则读取原始设计规格的一段，可用 offset 翻页)；write(path,content)；'
+                     'shell(path,command="syntax")；用户授权后可用 command(argv 参数数组)执行项目命令；'
+                     'criterion(id="可选的已有条件ID",text="新增条件时必填",path,'
+                     'check="contains|python_symbol|json_key|unit_test|project_command|syntax",expected)；'
+                     'criteria(checks=[多个 criterion 参数对象])；finish(可带 checks 数组一起提交)；blocked(question)。'
+                     'write 添加或覆盖一个文本文件，先读取相关文件。只添加实际可验证的检查，优先批量登记。'
+                     '不能复用任务写入的文字充当行为证据。至少写入一个文件，项目入口采用规格适用的技术栈。'
+                     'command 只使用 allowed_project_commands 中的程序。HTTP 检查可使用 Python urllib.request。'
+                     '首轮提供完整设计规格，后续保留本任务的要求，其他规格条目可随时用 read_spec 查询。'
+                     '已知需要多个文件时使用 read_many。workspace_files 已列出工作区文件；除非缺少所需路径，否则跳过 list。'
+                     '写入工具已确认暂存，无需重读确认。'
+                     '若 previous_check_error 非空，暂存文件和已登记检查仍有效，请纠正并重新提交整组被拒绝的检查。'
+                     '必须覆盖你负责的计划验收条件，并为实际支持的规格验收条件注册检查。'
+                     '行为测试用 unit_test，path 是测试文件，expected 必须是 unittest discover 报告的完整方法 ID，'
+                     '例如 tests/test_home.py 和 test_home.HomeTest.test_status。' + verification + guidance,
+                     {**context, **({"specification": full_spec} if not transcript else {}),
+                      "suggested_path": main, "tool_history": _worker_history(transcript),
+                      "actions_used": len(transcript), "actions_remaining": budget - index,
+                      "continuing_draft": continued, "submission_only": final_turn,
+                      "previous_check_error": check_error,
+                      "draft_files": sorted(files), "registered_criteria": sorted({check["criterion"]["id"] for check in added}),
+                      **tools})
+        name = action.get("action")
+        if (name == "finish" and files) or (name in ("criterion", "criteria") and not final_turn):
+            submitted = [action] if name == "criterion" else action.get("checks", [] if name == "finish" else None)
+            try:
+                checks = _worker_checks(state, task, root, submitted, files)
+                if check_error and not checks:
+                    raise InvalidAcceptanceCheck(check_error)
+                new_checks = []
+                for check in checks:
+                    if check not in added and check not in new_checks:
+                        new_checks.append(check)
+                if len(added) + len(new_checks) > MAX_WORKER_CHECKS:
+                    raise InvalidAcceptanceCheck(f"本任务最多登记 {MAX_WORKER_CHECKS} 项不同检查")
+                if name == "finish" and state.get("require_product_checks"):
+                    registered = {check["criterion"]["id"] for check in (*added, *new_checks)}
+                    missing = [c["id"] for c in context["criteria"] if c["task_id"] == tid and c["id"] not in registered]
+                    if missing:
+                        # Keep the valid checks from this submission while the worker fills the gaps.
+                        added.extend(new_checks)
+                        raise InvalidAcceptanceCheck("提交前须补齐本任务的验收登记：" + "、".join(missing))
+            except InvalidAcceptanceCheck as exc:
+                check_error = str(exc)
+                transcript.append({"action": {"action": name}, "result": {"error": check_error},
+                                   "check_error": check_error})
+                continue
+            added.extend(new_checks)
+            check_error = ""
+            if name == "finish":
+                return files, added, transcript
+            keys = [check["criterion"]["id"] for check in checks]
+            transcript.append({"action": {"action": name}, "result": keys[0] if name == "criterion" else keys,
+                               "check_error": ""})
+            continue
+        entry = {"action": {k: v for k, v in action.items() if k != "content"}}
+        entry["action"]["action"] = name
+        transcript.append(entry)
+        if name == "blocked":
+            raise ValueError(str(action.get("question") or "执行 Agent 请求用户决策"))
+        if name == "finish":
+            answer = "无法提交：没有暂存文件。请使用 write 保存实现后再提交。"
+            if final_turn or sum(item["action"]["action"] == "finish" for item in transcript) > 1:
+                entry["result"] = answer
+                raise ToolCallLimit(answer)
+        elif final_turn:
+            answer = "提交专用调用，未执行该操作"
+        elif name == "list":
+            answer = sorted(set(state["files"]) | set(files))[:500]
+        elif name == "read_many":
+            paths = action.get("paths")
+            if not isinstance(paths, list) or not 1 <= len(paths) <= 4:
+                raise ValueError("批量读取须提供 1–4 个文件路径")
+            answer = {}
+            for value in paths:
+                rel, _, content = _worker_file(state, root, files, value)
+                answer[rel] = content if content is not None else "文件不存在"
+        elif name == "command":
+            answer = (product_checks.run_worker_command(root, files, action.get("argv")) if state["allow_tests"]
+                      else {"ok": False, "detail": "用户尚未授权运行项目命令"})
+        elif name == "read_spec":
+            req_id = action.get("requirement_id")
+            offset = action.get("offset", 0)
+            if type(offset) is not int or offset < 0:
+                raise ValueError("规格读取位置无效")
+            answer = ([r for r in state["spec"]["requirements"] if r["req_id"] == req_id]
+                      if req_id else state["spec_text"][offset:offset + 12_000])
+        elif name in ("write", "read", "shell"):
+            rel, path, content = _worker_file(state, root, files, action.get("path"))
+            if name == "read":
+                answer = content if content is not None else "文件不存在"
+            elif name == "write":
+                if rel == state.get("spec_relative"):
+                    raise ValueError("本次交付使用的设计规格由工作流保存")
+                value = action.get("content")
+                if not isinstance(value, str) or len(value.encode()) > MAX_FILE_BYTES or len(files) >= 12 and rel not in files:
+                    raise ValueError("文件内容无效或超出任务写入额度")
+                files[rel] = value
+                answer = "已暂存"
+            else:
+                answer = _shell(action.get("command"), content or "", path.suffix.lower()) if content is not None else "文件不存在"
+        else:
+            answer = "未知操作，或还没有写入文件"
+        entry["result"] = answer
+        if not final_turn and name in READ_ACTIONS and _read_streak(transcript) >= MAX_REPEATED_READS:
+            raise ToolCallLimit("执行 Agent 连续重复读取相同内容，未继续实现或提交，已结束本次调用以节省额度。")
+    if check_error and (continued or not files):
+        raise InvalidAcceptanceCheck(check_error)
+    if not files:
+        raise ToolCallLimit(f"执行 Agent 用完 {len(transcript)} 次工具操作，仍未暂存任何文件。")
+    raise ToolCallLimit(f"执行 Agent 达到工具调用上限（{len(transcript)} 次）")
+
+
+def _issue(message, task_ids=(), path="", criterion=""):
+    return {"message": message, "task_ids": sorted(set(task_ids)), "path": path, "criterion": criterion}
+
+
+def _merge(state, root, outputs, client):
+    claims = {}
+    for tid, (files, checks, _) in outputs.items():
+        for name, content in files.items():
+            claims.setdefault(name, {})[tid] = content
+    merged, conflicts = {}, []
+    for name, variants in sorted(claims.items()):
+        if len(set(variants.values())) == 1:
+            content = next(iter(variants.values()))
+        elif client:
+            answer = ask(client, "汇总 Agent", '合并同一路径的变更，保留各任务的实现。'
+                         '返回 {"content":"合并后的完整内容"} 或 {"conflict":"无法解决的原因"}。',
+                         {**_context(state), "path": name, "variants": variants,
+                          "base": (root / name).read_text(encoding="utf-8") if name in state["files"] else ""})
+            content = answer.get("content")
+            if not isinstance(content, str) or not content or len(content.encode()) > MAX_FILE_BYTES:
+                conflicts.append(_issue(str(answer.get("conflict") or "汇总发生冲突"), variants, name))
+                continue
+        else:
+            conflicts.append(_issue("多个任务修改了同一个文件", variants, name))
+            continue
+        merged[name] = content
+    if conflicts:
+        return conflicts
+    for name, content in merged.items():
+        _, path = _path(root, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name("." + path.name + ".tmp")
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+        state["files"][name] = sorted(set(state["files"].get(name, [])) | set(claims[name]))
+    for tid, (_, checks, _) in outputs.items():
+        for key, current in list(state["checks"].items()):
+            kept = [check for check in current if check["task_id"] != tid]
+            if kept:
+                state["checks"][key] = kept
+            else:
+                del state["checks"][key]
+        state["criteria"] = [c for c in state["criteria"] if c["origin"] != "executor" or c["task_id"] != tid]
+        for check in checks:
+            criterion = check.pop("criterion")
+            key = criterion["id"]
+            if not any(c["id"] == key for c in state["criteria"]):
+                state["criteria"].append(criterion)
+            if check not in state["checks"].setdefault(key, []):
+                state["checks"][key].append(check)
+    return []
+
+
+def _test_module(path):
+    parts = Path(path).parts
+    if len(parts) >= 2 and parts[0] == "tests" and Path(parts[-1]).suffix == ".py":
+        return ".".join((*parts[1:-1], Path(parts[-1]).stem))
+    return None
+
+
+def _verified_test_id(check, tests):
+    module = _test_module(check["path"])
+    if not module:
+        return None
+    expected = check["expected"]
+    passed = tests.get("passed", [])
+    if expected.rsplit(".", 2)[0] == module and expected in passed:
+        return expected
+    # Older sessions can contain only a method name or use a tests. prefix.
+    # Resolve within the declared module, leaving module-only and ambiguous references unverified.
+    matches = {test_id for test_id in tests.get("collected", passed)
+               if test_id.rsplit(".", 2)[0] == module
+               and expected in (test_id.rsplit(".", 1)[-1], f"tests.{test_id}")}
+    if len(matches) == 1:
+        matched = next(iter(matches))
+        if matched in passed:
+            return matched
+    return None
+
+
+def _verify_check(root, check, tests, commands=()):
+    path = file_path(root, check["path"])
+    expected, method = check["expected"], check["method"]
+    case = unittest.TestCase()
+    if method == "unit_test":
+        if not (test_id := _verified_test_id(check, tests)):
+            raise AssertionError(f"{check['path']} 中的测试引用 {expected!r} 未匹配到唯一通过的测试方法")
+        return test_id
+    elif method == "project_command":
+        if check["path"] != product_checks.MANIFEST:
+            raise AssertionError(f"命令 {expected!r} 的验收路径须填写 {product_checks.MANIFEST}")
+        if not any(r["command_id"] == expected and r["ok"] and r["command_kind"] in {"unit", "smoke", "browser"}
+                   for r in commands):
+            raise AssertionError(f"清单命令 {expected!r} 没有通过记录，请核对命令 ID 和执行结果")
+    elif method == "syntax":
+        case.assertEqual(expected, "syntax")
+        case.assertTrue(any(item.get("path") == check["path"] and item.get("ok")
+                            for item in tests.get("syntax", [])))
+    elif method == "contains":
+        case.assertIn(expected, path.read_text(encoding="utf-8"))
+    elif method == "json_key":
+        case.assertIn(expected, json.loads(path.read_text(encoding="utf-8")))
+    else:
+        case.assertIn(expected, {node.name for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))})
+
+
+def _local_review(state, root):
+    issues, evidence = [], []
+    covered = {ref["req_id"] for task in state["tasks"] if task["task_id"] in state["done"]
+               for ref in task.get("source_refs", [])}
+    for req in state["spec"]["requirements"]:
+        if req["req_id"] not in covered:
+            issues.append(_issue(f"需求 {req['req_id']} 无已执行的任务：{req['text']}"))
+    for name, owners in state["files"].items():
+        path = root / name
+        if not owners or path.suffix.lower() not in (".py", ".js", ".json"):
+            continue
+        try:
+            outcome = _shell("syntax", path.read_text(encoding="utf-8"), path.suffix.lower())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            outcome = {"ok": False, "detail": str(exc)}
+        evidence.append({"path": name, "kind": "syntax", **outcome})
+        if not outcome["ok"]:
+            issues.append(_issue(outcome["detail"], owners, name))
+    tests = [name for name in state["files"] if name.startswith("tests/") and Path(name).name.startswith("test_") and name.endswith(".py")]
+    product = state.get("require_product_checks")
+    needs_unittest = not product or any(check["method"] == "unit_test" for checks in state["checks"].values() for check in checks)
+    test_result = _run_unit_tests(root, state["files"]) if needs_unittest and tests and state["allow_tests"] else {
+        "kind": "unit_tests", "ok": False, "passed": [], "detail": "缺少可执行的 Python 单元测试，或本次未启用工作区测试运行",
+    }
+    if needs_unittest:
+        evidence.append(test_result)
+        if not test_result["ok"]:
+            issues.append(_issue(test_result["detail"], {tid for name in tests for tid in state["files"][name]}))
+    commands = product_checks.run(root, state["web_product"]) if product and state["allow_tests"] else []
+    evidence.extend(commands)
+    verification_tests = {**test_result, "syntax": [item for item in evidence if item.get("kind") == "syntax"]}
+    for command in commands:
+        if not command["ok"]:
+            manifest_tasks = state["files"].get(product_checks.MANIFEST) or [state["product_verification_id"]]
+            issues.append(_issue(f'{command["command_id"]}：{command["detail"]}', manifest_tasks, product_checks.MANIFEST))
+    if product and not (root / "README.md").is_file():
+        issues.append(_issue("缺少项目启动说明 README.md", [task["task_id"] for task in state["tasks"] if task["kind"] == "doc"]))
+    for criterion in state["criteria"]:
+        key = criterion["id"]
+        checks = state["checks"].get(key, [])
+        criterion["method"] = "、".join(sorted({check["method"] for check in checks})) or "缺少验证"
+        criterion["mapped_task_ids"] = sorted({check["task_id"] for check in checks})
+        criterion["verified"] = bool(checks)
+        if not checks:
+            issues.append({**_issue("缺少可运行的逐项验收证据",
+                                    [criterion["task_id"]] if criterion["task_id"] else [], criterion=key),
+                           "reason": "acceptance_registration"})
+        for check in checks:
+            entry = {"kind": "acceptance", "criterion": key, "path": check["path"], "method": check["method"],
+                     "expected": check["expected"]}
+            try:
+                test_id = _verify_check(root, check, verification_tests, commands)
+                if test_id:
+                    entry["matched_test_id"] = test_id
+                evidence.append({**entry, "ok": True, "detail": "检查通过"})
+            except (AssertionError, OSError, ValueError, SyntaxError, TypeError) as exc:
+                criterion["verified"] = False
+                detail = str(exc)[:1500]
+                evidence.append({**entry, "ok": False, "detail": detail})
+                issue = _issue(detail, [check["task_id"]], check["path"], key)
+                if ((check["method"] == "unit_test" and test_result["ok"])
+                        or (check["method"] == "project_command" and all(r["ok"] for r in commands))
+                        or check["method"] in {"contains", "python_symbol", "json_key"}):
+                    issue["reason"] = "acceptance_registration"
+                issues.append(issue)
+    if product:
+        linked = {ref["req_id"] for c in state["criteria"] if c["verified"]
+                  and any(check["method"] in {"unit_test", "project_command"} for check in state["checks"].get(c["id"], []))
+                  for ref in c["source_refs"]}
+        for req in state["spec"]["requirements"]:
+            if req["req_id"] not in linked:
+                related = [task["task_id"] for task in state["tasks"] if any(
+                    ref["req_id"] == req["req_id"] for ref in task.get("source_refs", []))]
+                issues.append(_issue(f'需求 {req["req_id"]} 缺少通过的行为测试：{req["text"]}', related))
+    return issues, evidence
+
+
+def _acceptance_candidates(state, evidence):
+    candidates = []
+    paths = {_test_module(path): path for path in state["files"] if _test_module(path)}
+    for item in evidence:
+        if not item["ok"]:
+            continue
+        if item["kind"] == "unit_tests":
+            for test_id in item["passed"]:
+                if path := paths.get(test_id.rsplit(".", 2)[0]):
+                    candidates.append({"method": "unit_test", "path": path, "expected": test_id})
+        elif item["kind"] == "project_command" and item["command_kind"] in {"unit", "smoke", "browser"}:
+            candidates.append({"method": "project_command", "path": product_checks.MANIFEST,
+                               "expected": item["command_id"], "command_kind": item["command_kind"]})
+        elif item["kind"] == "syntax":
+            candidates.append({"method": "syntax", "path": item["path"], "expected": "syntax"})
+        elif item["kind"] == "acceptance" and item.get("method") in {"contains", "python_symbol", "json_key"}:
+            candidates.append({key: item[key] for key in ("method", "path", "expected")})
+    return list({(c["method"], c["path"], c["expected"]): c for c in candidates}.values())
+
+
+def _criterion_evidence_kind(text):
+    """Return the evidence kind explicitly required by a command-level criterion."""
+    if re.search(r"py_compile|语法检查|syntax", text, re.IGNORECASE):
+        return "syntax"
+    if re.search(r"\b(?:python(?:3(?:\.\d+)?)?|py)\s+-m\s+(?:unittest|pytest)\b|单元测试", text, re.IGNORECASE):
+        return "unit"
+    if re.search(r"浏览器|browser", text, re.IGNORECASE):
+        return "browser"
+    if re.search(r"启动|smoke", text, re.IGNORECASE):
+        return "smoke"
+    return None
+
+
+def _acceptance_candidate_matches_criterion(candidate, criterion):
+    text = criterion["text"]
+    required_kind = _criterion_evidence_kind(text)
+    if required_kind == "syntax":
+        return (candidate["method"] == "syntax"
+                and Path(candidate["path"]).name in text)
+    if candidate["method"] == "project_command":
+        return bool(required_kind and candidate.get("command_kind") == required_kind)
+    if required_kind:
+        return False
+    return candidate["method"] not in {"project_command", "syntax"}
+
+
+def _verified_acceptance_repair_candidate(state, key, candidate, root, evidence):
+    criterion = next((item for item in state["criteria"] if item["id"] == key), None)
+    if (criterion is None or candidate.get("method") not in {
+            "contains", "python_symbol", "json_key", "unit_test", "project_command", "syntax"}
+            or not isinstance(candidate.get("path"), str)
+            or candidate["path"] not in state["files"]
+            or not isinstance(candidate.get("expected"), str)):
+        return None
+
+    commands = [item for item in evidence if item.get("kind") == "project_command"]
+    if candidate["method"] == "project_command":
+        command = next((item for item in commands
+                        if item.get("command_id") == candidate["expected"] and item.get("ok")), None)
+        if not command:
+            return None
+        candidate = {**candidate, "command_kind": command["command_kind"]}
+
+    if not _acceptance_candidate_matches_criterion(candidate, criterion):
+        return None
+
+    owner_ids = state["files"].get(candidate["path"], [])
+    task_id = criterion["task_id"]
+    if (task_id and task_id not in owner_ids
+            and candidate["method"] not in {"project_command", "syntax"}):
+        return None
+
+    unit_tests = next((item for item in evidence if item.get("kind") == "unit_tests"), {})
+    verification_tests = {**unit_tests,
+                          "syntax": [item for item in evidence if item.get("kind") == "syntax"]}
+    try:
+        _verify_check(root, candidate, verification_tests, commands)
+    except (AssertionError, OSError, ValueError, SyntaxError, TypeError, KeyError):
+        return None
+
+    owner = task_id or next(iter(owner_ids), None) or state.get("product_verification_id") or state["done"][0]
+    return {name: candidate[name] for name in ("method", "path", "expected")} | {"task_id": owner}
+
+
+def _evidence_file_sources(state, root, keys):
+    criteria = {item["id"]: item for item in state["criteria"]}
+    wanted = set()
+    include_global_sources = any(not criteria[key]["task_id"] for key in keys)
+    for key in keys:
+        task_id = criteria[key]["task_id"]
+        wanted.update(name for name, owners in state["files"].items()
+                      if not task_id or task_id in owners)
+    result = []
+    remaining = 24_000
+    for name in sorted(wanted):
+        if Path(name).suffix.lower() not in {".md", ".txt", ".json", ".py", ".js", ".html", ".css"}:
+            continue
+        if include_global_sources and not (
+            name == "README.md" or name.startswith("docs/") or name.startswith("tests/")
+        ):
+            continue
+        if remaining <= 0:
+            break
+        try:
+            content = file_path(root, name).read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if content:
+            excerpt = content[:min(8_000, remaining)]
+            result.append({"path": name, "content": excerpt, "truncated": len(content) > len(excerpt)})
+            remaining -= len(excerpt)
+    return result
+
+
+def _repair_acceptance(state, client, root):
+    work = state["acceptance_repair"]
+    all_pending = list(work["pending"])
+    criteria = {c["id"]: c for c in state["criteria"]}
+    evidence = work["evidence"]
+    candidates = _acceptance_candidates(state, evidence)
+    resolved_checks = {}
+    for key in all_pending:
+        for candidate in candidates:
+            if candidate["method"] not in {"project_command", "syntax"}:
+                continue
+            check = _verified_acceptance_repair_candidate(state, key, candidate, root, evidence)
+            if check:
+                resolved_checks[key] = [check]
+                break
+
+    model_keys = [key for key in all_pending if key not in resolved_checks][:ACCEPTANCE_REPAIR_BATCH]
+    batch_keys = [key for key in all_pending if key in resolved_checks or key in model_keys]
+    if model_keys and not client:
+        _pause_model_stage(state, "请启用模型后继续补验收登记")
+        return
+
+    if model_keys:
+        candidates = [candidate for candidate in candidates if any(
+            _acceptance_candidate_matches_criterion(candidate, criteria[key])
+            and (criteria[key]["task_id"] in state["files"].get(candidate["path"], [])
+                 or candidate["method"] in {"project_command", "syntax"})
+            for key in model_keys
+        )]
+        file_sources = _evidence_file_sources(state, root, model_keys)
+        failed = [item for item in evidence if item["kind"] == "acceptance" and not item["ok"]
+                  and item["criterion"] in model_keys]
+        reply = _ask_with_timeout_retry(client, "验收证据登记 Agent",
+            '优先从 candidates 按编号为每个条件选择能直接证明该条件的证据。'
+            '也可从 file_sources 为条件提出检查对象，形如 {"method":"contains|python_symbol|json_key|unit_test|project_command|syntax",'
+            '"path":"候选文件路径","expected":"文件片段、符号、JSON 键、完整测试 ID、通过命令 ID 或 syntax"}。'
+            '文件片段和符号必须确实存在于候选文件，测试和命令必须精确引用已通过记录。'
+            '不得用全量命令替代单项行为，除非条件本身要求运行该命令。'
+            '按条件给出 {"mappings":{"验收条件ID":[证据编号或检查对象]}}，无法确认时省略该条件。'
+            '对已有失败引用，仅在选中的证据能替代该条件下的全部失败引用时登记。',
+            {"criteria": [criteria[key] for key in model_keys], "failed_checks": failed,
+             "candidates": [{"id": i, **c} for i, c in enumerate(candidates, 1)],
+             "file_sources": file_sources})
+        mappings = reply.get("mappings")
+        if not isinstance(mappings, dict) or any(
+            key not in model_keys or not isinstance(ids, list)
+            or any(not (type(i) is int and 1 <= i <= len(candidates)) and not isinstance(i, dict) for i in ids)
+            for key, ids in mappings.items()
+        ):
+            raise IncompleteModelOutput("验收证据登记须引用当前批次的条件和可选证据编号")
+    else:
+        mappings = {}
+
+    for key, ids in mappings.items():
+        if not ids:
+            continue
+        bad = {(item["method"], item["path"], item["expected"]) for item in failed if item["criterion"] == key}
+        current = state["checks"].get(key, [])
+        kept = [check for check in current if (check["method"], check["path"], check["expected"]) not in bad]
+        selected = []
+        for item in ids:
+            candidate = candidates[item - 1] if type(item) is int else item
+            check = _verified_acceptance_repair_candidate(state, key, candidate, root, evidence)
+            if check:
+                selected.append(check)
+        if selected:
+            resolved_checks[key] = kept + [check for check in selected if check not in kept]
+
+    for key, selected in resolved_checks.items():
+        bad = {(item["method"], item["path"], item["expected"]) for item in evidence
+               if item.get("kind") == "acceptance" and not item.get("ok") and item.get("criterion") == key}
+        kept = [check for check in state["checks"].get(key, [])
+                if (check["method"], check["path"], check["expected"]) not in bad]
+        state["checks"][key] = kept + [check for check in selected if check not in kept]
+
+    processed = set(batch_keys)
+    work["pending"] = [key for key in work["pending"] if key not in processed]
+    unresolved = [key for key in model_keys if key not in resolved_checks]
+    if unresolved:
+        remaining = list(dict.fromkeys([*unresolved, *work["pending"]]))
+        work["pending"] = remaining
+        state.update(status="waiting", issues=[_issue(
+            f"验收条件 {key} 暂无可匹配的通过证据，需要补充测试或指定正确引用。",
+            [criteria[key]["task_id"]] if criteria[key]["task_id"] else [], criterion=key)
+            for key in unresolved], acceptance_retry_blocked=True,
+            question="部分验收条件没有可直接匹配的证据，已暂停自动返工。请补充验证或修正引用后继续。")
+        return
+    if not work["pending"]:
+        state.pop("acceptance_repair")
+        state.pop("acceptance_retry_blocked", None)
+        state.update(status="review", issues=[], question="", acceptance_repaired_cycle=state["cycle"])
+    else:
+        state.pop("acceptance_retry_blocked", None)
+        state.update(status="acceptance", issues=[], question="")
+
+
+def _review_checkpoint(state, root):
+    issues, evidence = _local_review(state, root)
+    pending = []
+    for name, owners in state["files"].items():
+        if not owners:
+            continue
+        source = (root / name).read_text(encoding="utf-8")
+        for start in range(0, max(1, len(source)), REVIEW_SOURCE_CHARS):
+            pending.append({"path": name, "start": start, "end": min(start + REVIEW_SOURCE_CHARS, len(source))})
+    if state.get("require_product_checks"):
+        for start in range(0, max(1, len(evidence)), REVIEW_EVIDENCE_BATCH):
+            pending.append({"start": start, "end": min(start + REVIEW_EVIDENCE_BATCH, len(evidence))})
+    return {"cycle": state["cycle"], "plan_version": state["plan"]["version"], "issues": issues,
+            "evidence": evidence, "pending": pending, "completed": 0}
+
+
+def _review_context(state, checkpoint, item, root):
+    spec = state["spec"]
+    context = {key: spec[key] for key in ("product", "goal", "constraints")}
+    context["spec_version"] = state["spec_version"]
+    context["requirements"] = spec["requirements"]
+    start, end = item["start"], item["end"]
+    evidence = checkpoint["evidence"]
+    criteria = {c["id"]: c["text"] for c in state["criteria"]}
+    units = next((check for check in evidence if check["kind"] == "unit_tests"), {})
+    context["unit_test_run"] = {"ok": units.get("ok"), "passed_count": len(units.get("passed", []))}
+    evidence_guidance = (
+        "unit_test_run 汇总实际单测执行；单条 acceptance 记录是该条件的引用核对结果。"
+        "验收引用错误由平台记录，不要重复列为测试未运行或功能缺失。"
+        "需引用规格或可见证据说明独立发现的实质缺陷。"
+    )
+    if name := item.get("path"):
+        source = (root / name).read_text(encoding="utf-8")
+        checks = [check for check in evidence if check.get("path") == name]
+        context.update(path=name, source=source[start:end], source_start_line=source.count("\n", 0, start) + 1,
+                       source_partial=start != 0 or end != len(source),
+                       checks=[{**{key: check[key] for key in ("criterion", "kind", "ok", "method", "expected",
+                                                               "matched_test_id") if key in check},
+                                **({"criterion_text": criteria[check["criterion"]]} if check.get("criterion") in criteria else {})}
+                               for check in checks])
+        return context, ("审查这段文件内容的缺陷，结合规格和验收结果。"
+                         "若 source_partial 为真，只报告本段能确认的问题。" + evidence_guidance)
+    checks = [{**{key: check[key] for key in check if key not in {"detail", "passed"}},
+               "detail": check.get("detail", "")[-1500:]} for check in evidence[start:end]]
+    for check in checks:
+        check.pop("collected", None)
+        if check.get("criterion") in criteria:
+            check["criterion_text"] = criteria[check["criterion"]]
+    context.update(checks=checks, files=sorted(state["files"]),
+                   product_commands=[{key: check[key] for key in ("command_id", "command_kind", "ok")}
+                                     for check in evidence if check["kind"] == "project_command"])
+    return context, ("交叉核对本批项目证据及全部命令结果，确认启动、关键操作及数据符合规格。"
+                     "网页项目需验证真实浏览器操作。" + evidence_guidance)
+
+
+def _review(state, root, client):
+    checkpoint = state.get("review_checkpoint")
+    if (not checkpoint or checkpoint["cycle"] != state["cycle"]
+            or checkpoint["plan_version"] != state["plan"]["version"]):
+        checkpoint = state["review_checkpoint"] = _review_checkpoint(state, root)
+    pending, issues = checkpoint["pending"], checkpoint["issues"]
+    if state.get("require_product_checks") and not checkpoint["completed"]:
+        hard_keys = {issue["criterion"] for issue in issues if issue.get("reason") != "acceptance_registration"}
+        registration = [issue for issue in issues if issue.get("reason") == "acceptance_registration"
+                        and issue["criterion"] not in hard_keys]
+        if registration and state.get("acceptance_repaired_cycle") != state["cycle"] and client:
+            state["acceptance_repair"] = {"pending": list(dict.fromkeys(issue["criterion"] for issue in registration)),
+                                          "evidence": checkpoint["evidence"]}
+            state.pop("review_checkpoint")
+            state.update(status="acceptance", issues=registration)
+            return None
+        if registration:
+            state.pop("review_checkpoint")
+            return issues, checkpoint["evidence"]
+    if not client:
+        issues.append(_issue("离线模板产物需要独立代码审查，启用模型后可继续"))
+    elif pending:
+        item = pending[0]
+        context, instruction = _review_context(state, checkpoint, item, root)
+        try:
+            try:
+                reviewed = _ask_with_timeout_retry(
+                    client, "独立代码审查 Agent",
+                    instruction + '只列实质问题，每条一句，给出具体位置或原因，优先严重缺陷。'
+                    '返回 {"issues":["问题"],"approved":true}。只有无问题才批准。', context)
+            except ValueError as exc:
+                raise IncompleteModelOutput(str(exc)) from exc
+            findings = reviewed.get("issues")
+            if not isinstance(findings, list) or not all(isinstance(text, str) and text.strip() for text in findings):
+                raise IncompleteModelOutput("审查 Agent 未返回有效问题列表")
+            if not findings and reviewed.get("approved") is not True:
+                if reviewed.get("approved") is not False:
+                    raise IncompleteModelOutput("审查 Agent 未返回有效的批准状态")
+                findings = ["审查 Agent 未批准此项交付"]
+        except IncompleteModelOutput:
+            start, end = item["start"], item["end"]
+            min_span = 500 if "path" in item else 1
+            if end - start <= min_span:
+                raise
+            middle = (start + end) // 2
+            pending[:1] = [{**item, "end": middle}, {**item, "start": middle}]
+            return None
+        name = item.get("path", "")
+        for finding in findings:
+            issue = _issue(finding, state["files"].get(name, []), name)
+            if issue not in issues:
+                issues.append(issue)
+        pending.pop(0)
+        checkpoint["completed"] += 1
+        if pending:
+            return None
+    state.pop("review_checkpoint")
+    return issues, checkpoint["evidence"]
+
+
+def _run_unit_tests(root, files):
+    script = """import json, pathlib, sys, unittest
+sys.path.insert(0, str(pathlib.Path.cwd()))
+class Result(unittest.TextTestResult):
+    def startTest(self, test):
+        super().startTest(test)
+        collected.append(test.id())
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        passed.append(test.id())
+passed = []
+collected = []
+suite = unittest.defaultTestLoader.discover('tests')
+result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(suite)
+print(json.dumps({"passed": passed, "collected": collected}))
+sys.exit(0 if passed and result.wasSuccessful() else 1)
+"""
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            test_root = Path(scratch) / "workspace"
+            test_root.mkdir()
+            temp_dir = Path(scratch) / "temp"
+            temp_dir.mkdir()
+            if len(files) > 1000:
+                return {"kind": "unit_tests", "ok": False, "passed": [], "detail": "工作区文件数量超过测试上限"}
+            for name in sorted(files):
+                source = file_path(root, name)
+                if source.is_symlink() or not source.is_file():
+                    continue
+                if source.stat().st_size > MAX_FILE_BYTES:
+                    return {"kind": "unit_tests", "ok": False, "passed": [], "detail": f"测试文件超过大小上限：{name}"}
+                destination = test_root / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            proc = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", script], cwd=test_root,
+                                  env=product_checks.command_environment(temp_dir), capture_output=True,
+                                  encoding="utf-8", errors="replace", timeout=product_checks.PROJECT_CHECK_TIMEOUT)
+        lines = proc.stdout.splitlines()
+        ids = json.loads(lines[-1]) if lines else {"passed": [], "collected": []}
+        return {"kind": "unit_tests", "ok": proc.returncode == 0 and bool(ids["passed"]),
+                **ids, "detail": proc.stderr[-5000:]}
+    except subprocess.TimeoutExpired as exc:
+        output = (exc.stderr or b"").decode("utf-8", errors="replace")
+        detail = f"单元测试超过 {exc.timeout} 秒。\n" + output[-4500:]
+        return {"kind": "unit_tests", "ok": False, "passed": [], "detail": detail}
+    except (OSError, ValueError) as exc:
+        return {"kind": "unit_tests", "ok": False, "passed": [], "detail": str(exc)}
+
+
+def _split_repair_tasks(tasks, splits, eligible):
+    if not isinstance(splits, list):
+        raise ValueError("子任务拆分须为数组")
+    created = {}
+    for split in splits:
+        if not isinstance(split, dict) or not isinstance(split.get("task_id"), str):
+            raise ValueError("拆分缺少原任务编号")
+        tid = split["task_id"]
+        if tid not in eligible or tid in created:
+            raise ValueError(f"无法拆分任务 {tid}：仅可对本轮直接返工任务拆分一次")
+        parts = split.get("parts")
+        if not isinstance(parts, list) or not 2 <= len(parts) <= 4:
+            raise ValueError(f"{tid} 须拆为 2–4 个可独立执行的步骤")
+        parent = tasks[tid]
+        dependencies = parent["depends_on"]
+        part_ids = []
+        for index, part in enumerate(parts):
+            fields = ("title", "description", "deliverable")
+            if not isinstance(part, dict) or any(not isinstance(part.get(key), str) or not part[key].strip() for key in fields):
+                raise ValueError(f"{tid} 的每个步骤须有标题、说明和交付物")
+            conditions = part.get("acceptance_criteria")
+            if not isinstance(conditions, list) or not conditions or not all(isinstance(c, str) and c.strip() for c in conditions):
+                raise ValueError(f"{tid} 的每个步骤须有明确的验收条件")
+            last = index == len(parts) - 1
+            part_id = tid
+            if not last:
+                suffix = index + 1
+                part_id = f"{tid}-S{suffix}"
+                while part_id in tasks:
+                    suffix += 1
+                    part_id = f"{tid}-S{suffix}"
+            criteria = list(parent["acceptance_criteria"]) if last else []
+            criteria.extend(c for c in dict.fromkeys(item.strip() for item in conditions) if c not in criteria)
+            tasks[part_id] = {**parent, **{key: part[key].strip() for key in fields},
+                              "task_id": part_id, "status": "ready", "depends_on": dependencies,
+                              "acceptance_criteria": criteria}
+            dependencies = [part_id]
+            part_ids.append(part_id)
+        created[tid] = part_ids
+    return created
+
+
+def _repair(state, pipeline, cfg, client, recorder):
+    if not client:
+        state.update(status="waiting", question="请启用模型继续审查和修复。")
+        return
+    exhausted = {tid for issue in state["issues"]
+                 if issue.get("reason") == "tool_limit" or issue["message"].startswith("执行 Agent 达到工具调用上限")
+                 for tid in issue["task_ids"]}
+    issue_tasks = {tid for issue in state["issues"] for tid in issue["task_ids"]}
+    only_tool_limits = bool(exhausted) and all(
+        issue.get("reason") == "tool_limit" or issue["message"].startswith("执行 Agent 达到工具调用上限")
+        for issue in state["issues"])
+    error = ""
+    for _ in range(REPAIR_PLAN_ATTEMPTS):
+        try:
+            result = ask(client, f"第 {state['cycle'] + 1} 轮编排器 Agent",
+                 '依据失败证据制定修复，返回 {"task_ids":["任务ID"],"question":"无法继续时向用户提出的问题",'
+                 '"updates":[{"task_id":"已有任务ID","description":"修复指导","depends_on":["已有任务ID"],'
+                 '"requirement_ids":["新增关联的规格需求ID"]}],'
+                 '"splits":[{"task_id":"原任务ID","parts":[{"title":"步骤名","description":"实现说明",'
+                 '"deliverable":"可独立提交的文件改动","acceptance_criteria":["可验证的条件"]}]}]}。'
+                 '工具调用耗尽的任务必须通过 splits 拆成 2–4 个有顺序的真实任务，每个步骤单独执行。'
+                 '最后一步沿用原任务编号，负责最后一块改动和原任务全部验收条件；其余步骤提供各自验收。'
+                 '若仅发生工具超限，只允许指定当前超限的任务，不得重拆已完成的前置任务。'
+                 '拆分会自动设置步骤间的顺序；没有明确必要时不要改动已有依赖。'
+                 '若有 previous_plan_error，请纠正其中指出的问题，再返回完整计划。'
+                 '若无合理拆法，请给出 question。仅安排 allowed_project_commands 列出的程序，'
+                 '未授权时只安排语法检查和编写测试，HTTP 验证可用 Python urllib.request。',
+                 {**_context(state), "tasks": state["tasks"], "done_task_ids": state["done"],
+                  "required_split_task_ids": sorted(exhausted), "previous_plan_error": error, **_tools_context(state)})
+            _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted, only_tool_limits)
+            return
+        except (ValueError, IncompleteModelOutput) as exc:
+            error = str(exc)
+    state.update(status="waiting", question=f"修复计划无法应用：{error}。请补充返工范围或任务依赖。")
+
+
+def _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted, only_tool_limits):
+    if result.get("question"):
+        state.update(status="waiting", question=str(result["question"]))
+        return
+    known = {task["task_id"] for task in state["tasks"]}
+    choices = result.get("task_ids")
+    if not isinstance(choices, list) or not all(isinstance(tid, str) and tid in known for tid in choices):
+        raise ValueError("修复编排返回了无效任务")
+    rewrites = result.get("updates", [])
+    if not isinstance(rewrites, list):
+        raise ValueError("修复编排更新必须是数组")
+    tasks = {task["task_id"]: copy.deepcopy(task) for task in state["tasks"]}
+    requirements = {req["req_id"]: req for req in state["spec"]["requirements"]}
+    direct = set(choices) | issue_tasks
+    for update in rewrites:
+        if not isinstance(update, dict) or not isinstance(update.get("task_id"), str) or update["task_id"] not in tasks:
+            raise ValueError("修复编排引用了不存在的任务")
+        tid = update["task_id"]
+        dependencies = update.get("depends_on")
+        if dependencies is not None:
+            if not isinstance(dependencies, list) or not all(isinstance(dep, str) and dep in tasks and dep != tid for dep in dependencies):
+                raise ValueError("修复编排的依赖无效")
+            tasks[tid]["depends_on"] = list(dict.fromkeys(dependencies))
+        description = update.get("description")
+        if isinstance(description, str) and description.strip():
+            tasks[tid]["description"] = description.strip()
+        req_ids = update.get("requirement_ids", [])
+        if not isinstance(req_ids, list) or not all(isinstance(rid, str) and rid in requirements for rid in req_ids):
+            raise ValueError("修复编排引用了未知的需求")
+        refs = tasks[tid].setdefault("source_refs", [])
+        old = {ref["req_id"] for ref in refs}
+        for rid in dict.fromkeys(req_ids):
+            if rid not in old:
+                req = requirements[rid]
+                refs.append({"req_id": rid, "section": req.get("section", ""), "line": req.get("line", 0), "quote": req["text"]})
+        direct.add(tid)
+    if only_tool_limits and direct - exhausted:
+        unrelated = "、".join(sorted(direct - exhausted))
+        raise ValueError(f"仅可返工工具调用超限的任务，移除无关任务 {unrelated}")
+    if not direct:
+        state.update(status="waiting", question="请说明哪些任务应修复，或补充对应的需求与验收信息。")
+        return
+    splits = _split_repair_tasks(tasks, result.get("splits", []), direct)
+    if exhausted - splits.keys():
+        missing = "、".join(sorted(exhausted - splits.keys()))
+        raise ValueError(f"编排器未能为 {missing} 生成独立子任务")
+    impacted = direct | {tid for ids in splits.values() for tid in ids}
+    while True:
+        downstream = {task["task_id"] for task in tasks.values() if impacted.intersection(task["depends_on"])}
+        if downstream <= impacted:
+            break
+        impacted.update(downstream)
+    done = sorted(set(state["done"]) - impacted)
+    if state["plan"].get("blocked"):
+        replanned = pipeline.reorchestrate({**state, "tasks": list(tasks.values())}, cfg)
+    else:
+        replanned = pipeline.dynamic_replan({**state, "tasks": list(tasks.values()), "done_task_ids": done,
+                                            "failed_task_ids": sorted(impacted), "cause": "code_review"}, cfg, recorder=recorder)
+    if not replanned.get("ok"):
+        raise ValueError(str(replanned.get("error") or "无法重新编排任务"))
+    blocked = replanned["plan"].get("blocked", [])
+    if blocked:
+        detail = "；".join(f"{item['task_id']}：{item['reason']}" for item in blocked[:6])
+        raise ValueError(f"修复计划仍有阻塞：{detail}")
+    state.setdefault("plan_history", []).append(state["plan"])
+    current_tasks = {task["task_id"]: task for task in replanned["tasks"]}
+    for criterion in state["criteria"]:
+        if criterion["origin"] == "plan":
+            criterion["source_refs"] = current_tasks[criterion["task_id"]]["source_refs"]
+    known_criteria = {criterion["id"] for criterion in state["criteria"]}
+    for tid in sorted({child for ids in splits.values() for child in ids}):
+        task = current_tasks[tid]
+        state["criteria"].extend(_criterion(f"{tid}-AC{i}", tid, text, "plan", task["source_refs"])
+                                 for i, text in enumerate(task["acceptance_criteria"], 1)
+                                 if f"{tid}-AC{i}" not in known_criteria)
+    if splits:
+        state.setdefault("task_splits", []).append({"cycle": state["cycle"] + 1, "tasks": splits})
+    state.update(status="execute", plan=replanned["plan"], tasks=replanned["tasks"],
+                 done=done, batch=0, cycle=state["cycle"] + 1)
+
+
+PAYMENT_QUESTION = "模型服务返回 HTTP 402，已暂停。充值到账后可重试当前阶段。"
+
+
+def _payment_issue(issue):
+    return issue.get("reason") == "payment_required" or (
+        issue.get("reason") in (None, "execution_error") and issue["message"].startswith("HTTP 402:"))
+
+
+def payment_retry_stage(state):
+    if state["status"] not in {"waiting", "repair"} or state.get("waiting_for_tests"):
+        return None
+    if stage := state.get("payment_retry_stage"):
+        return stage
+    if state["issues"] and all(_payment_issue(issue) for issue in state["issues"]):
+        return "execute"
+    return None
+
+
+def can_retry_acceptance(state):
+    return (state["status"] == "waiting" and not state.get("waiting_for_tests")
+            and not state.get("payment_retry_stage") and bool(state["issues"])
+            and all(issue.get("reason") == "invalid_acceptance_check" or (
+                issue.get("reason") == "execution_error" and issue["message"] in {
+                    "验收检查无效", "引用未知的验收条件或缺少新增条件说明", "批量验收检查必须是至多 24 项的数组",
+                })
+                    for issue in state["issues"]))
+
+
+def can_resume_acceptance_review(state):
+    if (state["status"] != "waiting" or not state.get("require_product_checks") or not state["allow_tests"]
+            or len(state["done"]) != len(state["tasks"])):
+        return False
+    if state.get("acceptance_repair", {}).get("pending"):
+        return not state.get("acceptance_retry_blocked")
+    if not state["history"]:
+        return False
+    last = state["history"][-1]
+    return (last["cycle"] == state["cycle"] and not last.get("superseded")
+            and any(i.get("reason") == "acceptance_registration" or i["message"] == "缺少可运行的逐项验收证据"
+                    for i in last["issues"]))
+
+
+def review_retry_reason(state):
+    if (state["status"] != "waiting" or not state["allow_tests"] or state.get("model_retry_stage")
+            or payment_retry_stage(state) or not state["history"]):
+        return ""
+    last = state["history"][-1]
+    if last["cycle"] != state["cycle"] or last.get("superseded"):
+        return ""
+    if any(
+        item.get("kind") == "syntax" and not item.get("ok") and item.get("path", "").endswith(".py")
+        and "UnicodeEncodeError" in item.get("detail", "") and "surrogates not allowed" in item.get("detail", "")
+        and 'ast.py"' in item.get("detail", "")
+        for item in last["evidence"]
+    ):
+        return "平台语法检查编码错误"
+    if any(
+        item.get("command_kind") == "browser" and not item.get("ok")
+        and "BrowserType.launch: EPERM" in item.get("detail", "")
+        and "mkdtemp" in item.get("detail", "") and "playwright-artifacts-" in item.get("detail", "")
+        for item in last["evidence"]
+    ):
+        return "浏览器临时目录权限错误"
+    unit_result = next((item for item in last["evidence"] if item.get("kind") == "unit_tests" and item.get("ok")), {})
+    legacy_failures = {(item["criterion"], item["path"]) for item in last["evidence"]
+                       if item.get("kind") == "acceptance" and not item.get("ok") and "method" not in item}
+    if unit_result and any(
+        check["method"] == "unit_test" and (criterion_id, check["path"]) in legacy_failures
+        and _verified_test_id(check, unit_result) not in (None, check["expected"])
+        for criterion_id, checks in state["checks"].items() for check in checks
+    ):
+        return "历史验收记录包含可按测试文件解析的旧版测试引用"
+    return ""
+
+
+def _pause_model_stage(state, error):
+    stage = state["status"]
+    state.update(status="waiting", model_retry_stage=stage,
+                 question=f"{error}。进度已保存，可以重试当前阶段。")
+
+
+def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", allow_tests=False):
+    """Advance one batch or decision. State is persisted by the caller."""
+    if stage := state.get("model_retry_stage"):
+        if not client:
+            state["question"] = "请启用模型服务后重试当前阶段。"
+            return
+        state.pop("model_retry_stage")
+        state.update(status=stage, question="")
+    stage = payment_retry_stage(state)
+    if stage:
+        if not client:
+            state.update(status="waiting", payment_retry_stage=stage,
+                         question="请启用模型服务后重试当前阶段。")
+            return
+        state.pop("payment_retry_stage", None)
+        state.update(status=stage, question="", issues=[i for i in state["issues"] if not _payment_issue(i)])
+    try:
+        _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests)
+    except LLMPaymentRequired:
+        state.update(payment_retry_stage=state["status"], status="waiting", question=PAYMENT_QUESTION)
+    except (LLMTimeout, IncompleteModelOutput) as exc:
+        _pause_model_stage(state, exc)
+
+
+def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests):
+    status = state["status"]
+    if status == "delivered":
+        return
+    if status == "waiting":
+        if reason := review_retry_reason(state):
+            state["history"][-1].update(superseded=True, superseded_reason=reason)
+            state.update(status="review", question="", issues=[])
+            return
+        if can_resume_acceptance_review(state):
+            last = state["history"][-1] if state["history"] else None
+            state.pop("acceptance_repaired_cycle", None)
+            state.pop("acceptance_retry_blocked", None)
+            if not state.get("acceptance_repair"):
+                last.update(superseded=True, superseded_reason="验收登记重新核对")
+                pending = list(dict.fromkeys(
+                    issue["criterion"] for issue in last["issues"]
+                    if issue.get("reason") == "acceptance_registration"
+                    or issue["message"] == "缺少可运行的逐项验收证据"
+                ))
+                state["acceptance_repair"] = {"pending": pending, "evidence": last["evidence"]}
+            state.update(status="acceptance", question="", issues=[])
+            return
+        if can_retry_acceptance(state):
+            if not client:
+                state["question"] = "请启用模型服务后重试当前批次。"
+                return
+            state.update(status="execute", question="")
+            return
+        if state.get("waiting_for_tests") and not allow_tests:
+            raise ValueError("请勾选允许运行项目命令和测试后继续")
+        if not answer.strip():
+            raise ValueError("请先填写答复")
+        state.pop("acceptance_repair", None)
+        state.pop("acceptance_repaired_cycle", None)
+        next_status = "review" if state.pop("waiting_for_tests", False) and allow_tests else "repair"
+        state.setdefault("user_decisions", []).append({"cycle": state["cycle"], "question": state["question"], "answer": answer.strip()})
+        state.update(status=next_status, answer=answer.strip(), question="", repair_until=state["cycle"] + 2,
+                     allow_tests=bool(allow_tests) or state["allow_tests"])
+        return
+    if status == "repair":
+        _repair(state, pipeline, cfg, client, recorder)
+        return
+    if status == "acceptance":
+        _repair_acceptance(state, client, root)
+        return
+    if status == "review":
+        if not state["allow_tests"]:
+            state.update(status="waiting", waiting_for_tests=True, question="请确认是否允许运行本次工作区的项目命令和测试。")
+            return
+        result = _review(state, root, client)
+        if result is None:
+            return
+        issues, evidence = result
+        state["history"].append({"cycle": state["cycle"], "evidence": evidence, "issues": issues})
+        _emit(recorder, "review.result", stage="review", actor="review-agent", data={"cycle": state["cycle"], "issues": len(issues)})
+        if not issues:
+            state.update(status="delivered", issues=[])
+            return
+        _failed(state, issues)
+        return
+    batches = state["plan"]["batches"]
+    if state["plan"].get("blocked"):
+        issues = [_issue(str(item.get("reason") or "任务未进入执行计划"), [item["task_id"]])
+                  for item in state["plan"]["blocked"]]
+        state.update(status="waiting", issues=issues, question="请补充阻塞任务的依赖、出处或验收条件。")
+        return
+    if state["batch"] >= len(batches):
+        state["status"] = "review"
+        return
+    tasks = {task["task_id"]: (i, task) for i, task in enumerate(state["tasks"], 1)}
+    outputs = state.setdefault("batch_outputs", {})
+    drafts = state.setdefault("worker_drafts", {})
+    tids = [tid for tid in batches[state["batch"]]["task_ids"] if tid not in state["done"] and tid not in outputs]
+    issues = []
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(tids)))) as pool:
+        jobs = {tid: pool.submit(_worker, state, tasks[tid][1], root, client, tasks[tid][0]) for tid in tids}
+        for tid, job in jobs.items():
+            _emit(recorder, "task.start", stage="execute", actor="execution-agent", data={"task_id": tid, "batch": state["batch"] + 1})
+            try:
+                outputs[tid] = job.result()
+            except WorkerFailure as exc:
+                issue = {**_issue(str(exc), [tid]), "reason": exc.reason, "actions": exc.actions}
+                issues.append(issue)
+                state.setdefault("execution_failures", []).append({"cycle": state["cycle"], **issue})
+                if exc.reason in {"model_timeout", "invalid_acceptance_check"}:
+                    drafts[tid] = exc.draft
+                    continue
+            drafts.pop(tid, None)
+    if not drafts:
+        state.pop("worker_drafts")
+    if any(issue["reason"] == "model_timeout" for issue in issues):
+        state["issues"] = issues
+        _pause_model_stage(state, "执行 Agent 的模型请求重试后仍超时")
+        return
+    if outputs:
+        conflicts = _merge(state, root, outputs, client)
+        issues.extend(conflicts)
+        if not conflicts:
+            for tid, (files, _, trace) in outputs.items():
+                state["done"].append(tid)
+                state["changes"][tid] = {"files": sorted(files), "tools": [item["action"]["action"] for item in trace]}
+                _emit(recorder, "task.done", stage="execute", actor="execution-agent", data={"task_id": tid, "files": sorted(files)})
+        else:
+            involved = sorted(outputs)
+            issues.append(_issue("该批提交尚未合并", involved))
+    state.pop("batch_outputs")
+    if issues:
+        for issue in issues:
+            for tid in issue["task_ids"]:
+                _emit(recorder, "task.fail", stage="execute", actor="execution-agent", data={"task_id": tid, "reason": issue["message"]})
+        if any(_payment_issue(issue) for issue in issues):
+            state.update(status="waiting", payment_retry_stage="execute", question=PAYMENT_QUESTION, issues=issues)
+        else:
+            _failed(state, issues)
+        return
+    state["batch"] += 1
+    state["issues"] = [issue for issue in state["issues"] if issue.get("reason") != "model_timeout"]
+
+
+def _failed(state, issues):
+    state.update(issues=issues, status="repair")
+    if issues and all(issue.get("reason") == "invalid_acceptance_check" for issue in issues):
+        state.update(status="waiting", question="验收参数在调用额度内未能纠正。可以重试当前批次。")
+        return
+    if state["cycle"] >= state.get("repair_until", 3):
+        state.update(status="waiting", question="当前修复未通过。请补充处理意见以继续。")
