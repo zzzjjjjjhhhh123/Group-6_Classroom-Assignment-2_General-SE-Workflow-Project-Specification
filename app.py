@@ -1145,7 +1145,10 @@ def _workflow_session(body):
         available = _LLM_CFG.available and (session["kind"] == "requirements" or not _RULE_EXECUTE)
         client = DeepSeekClient(_LLM_CFG) if available else None
         if session["kind"] == "requirements":
+            # 作业1（ADR-006 §8）：状态差分观测——advance 前后对比发细粒度讨论事件
+            before_state = json.loads(json.dumps(state, ensure_ascii=False))
             requirements_workflow.advance(state, client, answer)
+            discussion_obs.emit_requirements_diff(rec, before_state, state)
             phase = state["phase"]
             if phase == "approved" and rec:
                 rec.save_artifact("approved-spec.json", {"version": state["spec_version"], "text": state["draft"]})
