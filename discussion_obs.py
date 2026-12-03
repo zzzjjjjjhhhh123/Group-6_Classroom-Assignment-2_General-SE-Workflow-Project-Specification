@@ -294,6 +294,10 @@ def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     rebuttal = [e for e in events if e.get("type") == "discussion.rebuttal"]
     consensus = [e for e in events if e.get("type") == "discussion.consensus"]
     defense = [e for e in events if e.get("type") == "discussion.defense"]
+    issue = [e for e in events if e.get("type") == "discussion.issue"]
+    clarify = [e for e in events if e.get("type") == "discussion.clarify"]
+    decision = [e for e in events if e.get("type") == "discussion.decision"]
+    draft = [e for e in events if e.get("type") == "discussion.draft"]
 
     stances = {s: 0 for s in STANCES}
     for e in critique + rebuttal:
@@ -306,6 +310,19 @@ def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
         code = (e.get("data") or {}).get("code") or "UNKNOWN"
         by_code[code] = by_code.get(code, 0) + 1
 
+    # 议题制工作流（V1.2）：议题开启/结论、澄清/拍板、按议题聚合发言
+    opened = [e for e in issue if (e.get("data") or {}).get("action") == "open"]
+    summarized = [e for e in issue if (e.get("data") or {}).get("action") == "summarize"]
+    outcome_count: Dict[str, int] = {}
+    for e in summarized:
+        outcome = (e.get("data") or {}).get("outcome") or "unknown"
+        outcome_count[outcome] = outcome_count.get(outcome, 0) + 1
+    speak_by_topic: Dict[str, int] = {}
+    for e in speak:
+        topic = (e.get("data") or {}).get("topic") or ""
+        if topic:
+            speak_by_topic[topic] = speak_by_topic.get(topic, 0) + 1
+
     return {
         "speak": [
             {
@@ -315,12 +332,21 @@ def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
             }
             for e in speak
         ],
+        "speak_by_topic": [{"topic": t, "count": c} for t, c in speak_by_topic.items()],
         "critique_events": len(critique),
         "stances": stances,
         "moderate": (moderate[-1].get("data") or None) if moderate else None,
         "converge": (consensus[-1].get("data") or None) if consensus else None,
         "rebuttal_count": sum(len((e.get("data") or {}).get("rebuttals") or []) for e in rebuttal),
         "need_human_count": (consensus[-1].get("data") or {}).get("need_human_count") or 0 if consensus else 0,
+        "issues": {
+            "opened": len(opened),
+            "summarized": len(summarized),
+            "outcomes": outcome_count,
+        },
+        "clarify_count": len(clarify),
+        "decision_count": len(decision),
+        "draft": (draft[-1].get("data") or None) if draft else None,
         "defense": {
             "total": len(defense),
             "by_code": by_code,

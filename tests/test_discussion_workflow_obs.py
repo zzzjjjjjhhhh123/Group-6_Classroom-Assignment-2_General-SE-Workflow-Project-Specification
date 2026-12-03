@@ -114,6 +114,25 @@ class TestRequirementsDiff(unittest.TestCase):
     def test_none_recorder_silent(self):
         self.assertEqual(emit_requirements_diff(None, _base_state(), _base_state()), 0)
 
+    def test_summary_covers_topic_workflow(self):
+        """复盘统计必须覆盖 V1.2 议题制事件（议题/澄清/拍板/草稿/按议题发言）。"""
+        from discussion_obs import discussion_summary
+        before = dict(_base_state(), draft="")
+        after = dict(_base_state(),
+                     issues=[_issue_with_messages()],
+                     history=[{**_issue_with_messages(), "outcome": "agreed", "phase": "discussion"}],
+                     draft="# 产品：宠物寄养", phase="approved", spec_version="v1")
+        emit_requirements_diff(self.rec, before, after)
+        s = discussion_summary(read_events(self._tmp.name, self.rec.run_id))
+        self.assertEqual(s["issues"]["opened"], 1)
+        self.assertEqual(s["issues"]["summarized"], 1)
+        self.assertEqual(s["issues"]["outcomes"], {"agreed": 1})
+        self.assertEqual(s["speak_by_topic"], [{"topic": "用户目标与功能边界", "count": 2}])
+        self.assertEqual(s["converge"]["mode"], "审查通过")
+        # 旧三阶段统计字段不缺失
+        self.assertIn("stances", s)
+        self.assertIn("critique_events", s)
+
 
 if __name__ == "__main__":
     unittest.main()
