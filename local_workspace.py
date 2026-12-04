@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from config import UI_DIALOG_TIMEOUT
+
 SPEC_PATH = "docs/design-spec.md"
 DELIVERY_SPEC_PATH = "docs/delivery-spec.md"
 MAX_FILES = 3000
@@ -49,7 +51,7 @@ finally:
 """
         command = [sys.executable, "-I", "-X", "utf8", "-c", script]
     try:
-        result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+        result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=UI_DIALOG_TIMEOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except subprocess.TimeoutExpired as exc:
         raise ValueError("选择文件夹超时，可直接填写路径") from exc

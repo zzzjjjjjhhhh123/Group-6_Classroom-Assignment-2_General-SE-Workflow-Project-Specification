@@ -12,9 +12,10 @@ import tempfile
 from pathlib import Path
 
 from local_workspace import file_path, tracked_files
+from config import PROJECT_COMMAND_TIMEOUT, WORKER_COMMAND_TIMEOUT, KILL_WAIT_TIMEOUT
 
 MANIFEST = "workflow-checks.json"
-PROJECT_CHECK_TIMEOUT = 90
+PROJECT_CHECK_TIMEOUT = PROJECT_COMMAND_TIMEOUT
 KINDS = {"setup", "build", "unit", "smoke", "browser"}
 EXECUTABLES = {"node", "npm", "pnpm", "yarn", "uv", "pytest", "go", "cargo", "dotnet", "java", "mvn", "gradle"}
 
@@ -69,7 +70,7 @@ def _execute(root, command, timeout=PROJECT_CHECK_TIMEOUT):
                     killer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
                     try:
                         subprocess.run([str(killer), "/PID", str(proc.pid), "/T", "/F"],
-                                       timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                       timeout=KILL_WAIT_TIMEOUT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     except (OSError, subprocess.TimeoutExpired):
                         proc.kill()
                 else:
@@ -98,7 +99,7 @@ def run_worker_command(root, changes, command):
                 path = file_path(stage, name)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8", newline="")
-            ok, detail = _execute(stage, command, timeout=30)
+            ok, detail = _execute(stage, command, timeout=WORKER_COMMAND_TIMEOUT)
         return {"ok": ok, "detail": detail}
     except (ValueError, OSError) as exc:
         return {"ok": False, "detail": str(exc)}

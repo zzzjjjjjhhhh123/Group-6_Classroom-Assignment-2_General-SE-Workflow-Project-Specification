@@ -35,12 +35,14 @@ from urllib.parse import parse_qs, urlparse
 
 from config import (
     GRANULARITY_PRESETS,
+    MODEL_PROBE_TIMEOUT,
     SERVER_PORT,
     STRATEGIES,
     DecomposeConfig,
     LLMConfig,
     OrchestrateConfig,
     load_llm_config,
+    load_plan_llm_config,
 )
 from pipeline import Pipeline, simulate
 from executor import execute as execute_plan
@@ -72,15 +74,17 @@ _WORKSPACE_LOCK = threading.Lock()
 _DIRECTORY_PICKER_LOCK = threading.Lock()
 _SESSION_LOCKS = tuple(threading.Lock() for _ in range(64))
 _LLM_CFG = load_llm_config()
+# 规划/审查角色模型（分解、返工编排、代码审查）；未单独配置时与执行模型一致。
+_PLAN_CFG = load_plan_llm_config()
 # 演示开关：只让"任务分解"走规则，而"想法→规格"仍然可用模型。
 # 规则分解 <0.05s 且条数可复现（39/43/64），适合现场演示；模型分解约 20s。
 _RULE_DECOMPOSE = (os.environ.get("SE_WORKFLOW_RULE_DECOMPOSE") or "").strip().lower() in ("1", "true", "yes")
 # 真实执行开关：置 1 时执行引擎走离线模板模式（秒出、确定性），不调模型。
 _RULE_EXECUTE = (os.environ.get("SE_WORKFLOW_RULE_EXECUTE") or "").strip().lower() in ("1", "true", "yes")
 _PIPELINE = Pipeline(
-    LLMConfig(api_key=_LLM_CFG.api_key, base_url=_LLM_CFG.base_url, model=_LLM_CFG.model, enabled=False)
+    LLMConfig(api_key=_PLAN_CFG.api_key, base_url=_PLAN_CFG.base_url, model=_PLAN_CFG.model, enabled=False)
     if _RULE_DECOMPOSE
-    else _LLM_CFG
+    else _PLAN_CFG
 )
 
 
@@ -273,7 +277,7 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
     cfg = _LLM_CFG
     if cfg.available:
         # 入口要"敢等"一点，但别把浏览器拖死：单独给 45s 上限
-        quick = LLMConfig(api_key=cfg.api_key, base_url=cfg.base_url, model=cfg.model, timeout=45, enabled=cfg.enabled)
+        quick = LLMConfig(api_key=cfg.api_key, base_url=cfg.base_url, model=cfg.model, timeout=MODEL_PROBE_TIMEOUT, enabled=cfg.enabled)
         t0 = time.time()
         try:
             draft = draft_from_idea_llm(idea, details, quick, proposal=proposal)
@@ -327,7 +331,7 @@ def build_draft(idea: str, details: str = "", proposal: str = "", project_id=Non
         t_conv = time.time()
         conv = None
         if cfg.available and draft.get("source") == "llm":
-            quick_conv = LLMConfig(api_key=cfg.api_key, base_url=cfg.base_url, model=cfg.model, timeout=45, enabled=cfg.enabled)
+            quick_conv = LLMConfig(api_key=cfg.api_key, base_url=cfg.base_url, model=cfg.model, timeout=MODEL_PROBE_TIMEOUT, enabled=cfg.enabled)
             try:
                 conv = converge_discussion_llm(
                     idea,
@@ -1144,6 +1148,8 @@ def _workflow_session(body):
         rec, _ = _attach_run(session["run_id"])
         available = _LLM_CFG.available and (session["kind"] == "requirements" or not _RULE_EXECUTE)
         client = DeepSeekClient(_LLM_CFG) if available else None
+        plan_available = _PLAN_CFG.available and not _RULE_EXECUTE
+        plan_client = DeepSeekClient(_PLAN_CFG) if plan_available else None
         if session["kind"] == "requirements":
             # 作业1（ADR-006 §8）：状态差分观测——advance 前后对比发细粒度讨论事件
             before_state = json.loads(json.dumps(state, ensure_ascii=False))
@@ -1153,8 +1159,15 @@ def _workflow_session(body):
             if phase == "approved" and rec:
                 rec.save_artifact("approved-spec.json", {"version": state["spec_version"], "text": state["draft"]})
         else:
-            delivery_workflow.advance(state, path / "workspace", Pipeline(), _orchestrate_cfg(state["orchestrate"]),
-                                      client, rec, answer, allow_tests=body.get("allow_tests") is True)
+            def _checkpoint(_state=None):
+                _write_json(str(path / "state.json"), session)
+            try:
+                delivery_workflow.advance(state, path / "workspace", Pipeline(_PLAN_CFG), _orchestrate_cfg(state["orchestrate"]),
+                                          client, rec, answer, allow_tests=body.get("allow_tests") is True,
+                                          on_checkpoint=_checkpoint, plan_client=plan_client)
+            finally:
+                # 长批次中断或抛错时，已落地的成功任务也要持久化，避免整批进度丢失。
+                _checkpoint()
             phase = state["status"]
         if phase in {"approved", "delivered"} and session.get("workspace_path") and not session.get("publication"):
             try:
