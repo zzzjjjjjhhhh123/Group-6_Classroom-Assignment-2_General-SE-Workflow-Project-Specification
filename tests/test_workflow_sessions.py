@@ -498,13 +498,12 @@ class DeliveryTest(unittest.TestCase):
                 with self.assertRaises(LLMTimeout):
                     client.chat([{"role": "user", "content": "test"}])
 
-    def test_persistent_model_timeout_resumes_batch_with_draft_and_sibling_output(self):
+    def test_partial_timeout_does_not_block_sibling_success(self):
         result = delivery_result()
         result["tasks"].append({**result["tasks"][0], "task_id": "T-02"})
         result["plan"]["batches"][0]["task_ids"].append("T-02")
         state = delivery.start(SPEC, result)
         calls = []
-        timed_out = True
 
         def response(prompt, context):
             tid, step = context["task"]["task_id"], context["actions_used"]
@@ -512,33 +511,43 @@ class DeliveryTest(unittest.TestCase):
             if step == 0:
                 return {"action": "write", "path": f"{tid}.py", "content": "count = 1\n"}
             if tid == "T-01":
-                self.assertEqual(context["draft_files"], ["T-01.py"])
-                if timed_out:
-                    raise LLMTimeout("模型请求超时")
+                raise LLMTimeout("模型请求超时")
             return {"action": "finish"}
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            client = Client(response)
-            cfg = OrchestrateConfig()
-            delivery.advance(state, root, Pipeline(), cfg, client)
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Client(response))
+            # 部分超时：同批成功的 T-02 照常落地，超时的 T-01 进入返工，不再整批暂停。
+            self.assertEqual(state["status"], "repair")
+            self.assertIn("T-02", state["done"])
+            self.assertNotIn("T-01", state["done"])
+            self.assertTrue((root / "T-02.py").exists())
+            self.assertFalse((root / "T-01.py").exists())
+            view = app._session_view({"kind": "delivery", "state": state})["state"]
+            self.assertFalse(view.get("can_retry_model", False))
+            self.assertNotIn("worker_drafts", view)
+
+    def test_all_timeout_pauses_stage_and_keeps_drafts(self):
+        result = delivery_result()
+        result["tasks"].append({**result["tasks"][0], "task_id": "T-02"})
+        result["plan"]["batches"][0]["task_ids"].append("T-02")
+        state = delivery.start(SPEC, result)
+
+        def response(prompt, context):
+            if context["actions_used"] == 0:
+                return {"action": "write", "path": f"{context['task']['task_id']}.py", "content": "count = 1\n"}
+            raise LLMTimeout("模型请求超时")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Client(response))
+            # 整批全部超时才整体暂停模型阶段，保留草稿等待重试。
             self.assertEqual((state["status"], state["batch"], state["cycle"]), ("waiting", 0, 1))
-            self.assertEqual(calls.count(("T-01", 1)), 2)
             self.assertFalse((root / "T-01.py").exists())
             self.assertFalse((root / "T-02.py").exists())
-            state = json.loads(json.dumps(state))
             view = app._session_view({"kind": "delivery", "state": state})["state"]
             self.assertTrue(view["can_retry_model"])
             self.assertNotIn("worker_drafts", view)
-            self.assertNotIn("batch_outputs", view)
-            timed_out = False
-            delivery.advance(state, root, Pipeline(), cfg, client)
-            self.assertTrue((root / "T-01.py").exists())
-            self.assertTrue((root / "T-02.py").exists())
-        self.assertEqual(calls.count(("T-01", 0)), 1)
-        self.assertEqual(calls.count(("T-02", 0)), 1)
-        self.assertEqual((state["status"], state["batch"], state["cycle"]), ("execute", 1, 1))
-        self.assertCountEqual(state["done"], ["T-01", "T-02"])
 
     def test_old_review_session_resumes_after_split_and_persistent_truncation(self):
         state = delivery.start(SPEC, delivery_result(), allow_tests=True)
@@ -1078,6 +1087,55 @@ server.listen(0, "127.0.0.1", () => {
             self.assertEqual([(e["command_id"], e["ok"]) for e in evidence], [("unit", True), ("startup", True)])
             self.assertFalse((root / "runtime.txt").exists())
             self.assertIn("browser", product_checks.run(root, web_product=True)[0]["detail"])
+
+
+class ReviewStabilityTest(unittest.TestCase):
+    def test_fingerprint_normalizes_case_and_spacing(self):
+        a = delivery._issue("  Counter  does  not  increment ", ["T-01"], "counter.py")
+        b = delivery._issue("counter does not increment", ["T-01"], "counter.py")
+        self.assertEqual(delivery._issue_fingerprint(a), delivery._issue_fingerprint(b))
+
+    def test_hard_objective_issue_short_circuits_before_model(self):
+        state = delivery.start(SPEC, delivery_result(), allow_tests=True)
+        state.update(status="review", done=["T-01"], files={"counter.py": ["T-01"]})
+        hard = delivery._issue("语法检查失败：不可识别的字符", ["T-01"], "counter.py")
+        called = []
+
+        class Spy(Client):
+            def chat_json(self, system, context):
+                called.append(context)
+                return {"issues": [], "approved": True}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(delivery, "_local_review", return_value=([hard], [])):
+            root = Path(tmp)
+            (root / "counter.py").write_text("def increment():", encoding="utf-8")
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Spy(lambda *_: {}))
+        self.assertEqual(state["status"], "repair")
+        self.assertEqual(called, [])
+        self.assertEqual(state["issues"][0]["message"], hard["message"])
+
+    def test_stall_breaker_pauses_when_review_repeats_without_change(self):
+        state = delivery.start(SPEC, delivery_result(), allow_tests=True)
+        state.update(status="review", done=["T-01"], files={"counter.py": ["T-01"]})
+        hard = delivery._issue("语法检查失败：不可识别的字符", ["T-01"], "counter.py")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(delivery, "_local_review", return_value=([hard], [])):
+            root = Path(tmp)
+            (root / "counter.py").write_text("def increment():", encoding="utf-8")
+            # 第一轮：记录基线摘要与问题指纹，进入返工，连续无进展计数清零
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Client(lambda *_: {}))
+            self.assertEqual(state["status"], "repair")
+            self.assertEqual(state["stall_rounds"], 0)
+            # 第二轮：工作区与问题都没变，累计一轮无进展，仍进入返工
+            state.update(status="review")
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Client(lambda *_: {}))
+            self.assertEqual(state["status"], "repair")
+            self.assertEqual(state["stall_rounds"], 1)
+            # 第三轮：再次无实质改动，触发空转熔断转 waiting
+            state.update(status="review")
+            delivery.advance(state, root, Pipeline(), OrchestrateConfig(), Client(lambda *_: {}))
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["stall_rounds"], delivery.REVIEW_STALL_LIMIT)
+        self.assertTrue(state["question"])
 
 
 if __name__ == "__main__":

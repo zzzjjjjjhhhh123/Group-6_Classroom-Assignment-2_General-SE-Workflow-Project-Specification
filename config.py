@@ -21,6 +21,15 @@ DEFAULT_MODEL = "deepseek-chat"
 # 与《项目说明书》7.1 的约定地址 http://127.0.0.1:8000 保持一致。
 SERVER_PORT = 8000
 
+# ── 统一超时口径（秒）。模型调用与子进程检查都从这里取超时，避免各处散落硬编码。──
+MODEL_TIMEOUT = 120              # 常规模型对话一轮的读超时
+MODEL_PROBE_TIMEOUT = 45         # 讨论入口/收敛等快速探测调用
+SYNTAX_CHECK_TIMEOUT = 10        # 单文件语法检查
+PROJECT_COMMAND_TIMEOUT = 90     # 产品命令 / 单元测试在干净副本中的运行上限
+WORKER_COMMAND_TIMEOUT = 30      # Worker 临时命令在暂存副本中的运行上限
+KILL_WAIT_TIMEOUT = 5            # 超时后杀子进程的等待上限
+UI_DIALOG_TIMEOUT = 120          # 本地目录选择器等待上限
+
 # 任务粒度 → 是否给每个需求单独出前端任务、是否拆契约任务、估算缩放
 GRANULARITY_PRESETS = {
     "coarse": {
@@ -110,7 +119,7 @@ class LLMConfig:
     api_key: str = ""
     base_url: str = DEFAULT_BASE_URL
     model: str = DEFAULT_MODEL
-    timeout: int = 90
+    timeout: int = MODEL_TIMEOUT
     enabled: bool = True
 
     @property
@@ -156,3 +165,19 @@ def load_llm_config(root: str = "") -> LLMConfig:
     model = os.environ.get("DEEPSEEK_MODEL") or env.get("DEEPSEEK_MODEL", DEFAULT_MODEL)
     disabled = (os.environ.get("SE_WORKFLOW_OFFLINE") or env.get("SE_WORKFLOW_OFFLINE", "")).lower() in ("1", "true", "yes")
     return LLMConfig(api_key=key, base_url=base, model=model, enabled=not disabled)
+
+
+def load_plan_llm_config(root: str = "") -> LLMConfig:
+    """规划/审查角色模型：与执行共用 base_url/key，仅模型可通过 DEEPSEEK_PLAN_MODEL 覆盖。
+
+    未单独配置时退回主模型（全局单模型行为不变）。用于"执行用便宜模型、
+    分解/返工/审查用更强模型"的分角色路由。
+    """
+    main = load_llm_config(root)
+    root = root or os.path.dirname(os.path.abspath(__file__))
+    env = _parse_dotenv(os.path.join(root, ".env"))
+    plan_model = os.environ.get("DEEPSEEK_PLAN_MODEL") or env.get("DEEPSEEK_PLAN_MODEL", "")
+    if not plan_model or plan_model == main.model:
+        return main
+    return LLMConfig(api_key=main.api_key, base_url=main.base_url, model=plan_model,
+                     timeout=main.timeout, enabled=main.enabled)
