@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 from executor import MAX_FILE_BYTES, _safe_relpath, _template_content, detect_project_kind, plan_task_file
@@ -33,6 +34,10 @@ REVIEW_EVIDENCE_BATCH = 24
 ACCEPTANCE_REPAIR_BATCH = 8
 # 连续 N 轮审查：工作区摘要未变且问题指纹集合相同，即判定返工无实质进展，转 waiting 交人裁决。
 REVIEW_STALL_LIMIT = 2
+# 人工接管任务时登记的证据方法：文件必须真实存在，语义由接管人负责，复盘可区分人与模型。
+HUMAN_CHECK_METHOD = "human_confirmed"
+MAX_TAKEOVER_FILES = 200
+PAUSE_REASON_DEFAULT = "用户暂停"
 TOOL_ACTIONS = {"list", "read", "read_many", "read_spec", "write", "shell", "command", "criterion", "criteria", "finish", "blocked"}
 READ_ACTIONS = ("list", "read", "read_many", "read_spec")
 
@@ -107,7 +112,9 @@ def start(spec_text, result, allow_tests=False, require_product_checks=False, we
             "question": "", "answer": "", "allow_tests": allow_tests,
             "require_product_checks": require_product_checks, "web_product": web_product,
             "product_verification_id": result.get("product_verification_id"),
-            "review_digest": "", "review_keys": [], "stall_rounds": 0}
+            "review_digest": "", "review_keys": [], "stall_rounds": 0,
+            "paused": False, "pause_reason": "", "paused_at": "", "paused_batch": None,
+            "takeovers": {}, "interactions": []}
 
 
 def _criterion(identifier, tid, text, source, refs):
@@ -588,6 +595,12 @@ def _verify_check(root, check, tests, commands=()):
     path = file_path(root, check["path"])
     expected, method = check["expected"], check["method"]
     case = unittest.TestCase()
+    if method == HUMAN_CHECK_METHOD:
+        if not path.is_file():
+            raise AssertionError(f"{check['path']} 不存在，人工接管登记的产物文件缺失")
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise AssertionError(f"{check['path']} 超过单文件上限")
+        return ""
     if method == "unit_test":
         if not (test_id := _verified_test_id(check, tests)):
             raise AssertionError(f"{check['path']} 中的测试引用 {expected!r} 未匹配到唯一通过的测试方法")
@@ -678,7 +691,8 @@ def _local_review(state, root):
                 issues.append(issue)
     if product:
         linked = {ref["req_id"] for c in state["criteria"] if c["verified"]
-                  and any(check["method"] in {"unit_test", "project_command"} for check in state["checks"].get(c["id"], []))
+                  and any(check["method"] in {"unit_test", "project_command", HUMAN_CHECK_METHOD}
+                          for check in state["checks"].get(c["id"], []))
                   for ref in c["source_refs"]}
         for req in state["spec"]["requirements"]:
             if req["req_id"] not in linked:
@@ -1295,6 +1309,9 @@ def _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted
         state.setdefault("task_splits", []).append({"cycle": state["cycle"] + 1, "tasks": splits})
     state.update(status="execute", plan=replanned["plan"], tasks=replanned["tasks"],
                  done=done, batch=0, cycle=state["cycle"] + 1)
+    _emit(recorder, "repair.plan", stage="repair", actor="orchestrator",
+          data={"cycle": state["cycle"], "tasks": sorted(direct), "splits": splits,
+                "batches": len(replanned["plan"].get("batches", [])), "done": len(done)})
 
 
 PAYMENT_QUESTION = "模型服务额度/账户受限（HTTP 402 余额不足 / 403 免费额度耗尽 / 400 账户欠费或访问受限），已暂停。充值、解除限制或切换可用模型后可重试当前阶段。"
@@ -1383,13 +1400,130 @@ def _pause_model_stage(state, error):
                  question=f"{error}。进度已保存，可以重试当前阶段。")
 
 
-def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", allow_tests=False, on_checkpoint=None, plan_client=None):
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _interaction(state, action, **data):
+    entry = {"action": action, "at": _now(), "status": state.get("status"), "batch": state.get("batch"), **data}
+    state.setdefault("interactions", []).append(entry)
+    return entry
+
+
+def pause(state, reason=""):
+    """在批次边界暂停推进。暂停不改执行状态，只阻止下一次 advance 调模型。"""
+    if state.get("status") == "delivered":
+        raise ValueError("已交付的会话不能再暂停")
+    if state.get("status") == "waiting":
+        raise ValueError("会话正在等待用户处理，无需暂停")
+    if state.get("paused"):
+        return {"paused": True, "already": True, "pause_reason": state.get("pause_reason", "")}
+    entry = _interaction(state, "pause", reason=(reason or PAUSE_REASON_DEFAULT)[:200])
+    state.update(paused=True, pause_reason=entry["reason"],
+                 paused_at=entry["at"], paused_batch=state.get("batch"))
+    return {"paused": True, **entry}
+
+
+def resume(state):
+    """清除暂停标记，下一次 advance 继续推进（不在此处自动跑批次，便于前端控制）。"""
+    if state.get("status") == "delivered":
+        raise ValueError("已交付的会话无需继续")
+    if not state.get("paused"):
+        return {"paused": False, "already": True}
+    entry = _interaction(state, "resume", paused_batches=state.get("batch"))
+    state.update(paused=False, pause_reason="", paused_at="", paused_batch=None)
+    return {"paused": False, **entry}
+
+
+def _takeover_checks(state, task, root, files, checks):
+    """接管任务的验收登记：默认逐条人工确认；也接受可执行证据，由审查阶段真跑。"""
+    tid = task["task_id"]
+    provided = checks if isinstance(checks, list) else []
+    entries, unknown = [], []
+    if provided:
+        for check in _worker_checks(state, task, root, provided):
+            criterion = check.pop("criterion")
+            entries.append((criterion["id"], check))
+        return entries
+    for criterion in state["criteria"]:
+        if criterion["task_id"] != tid or criterion["origin"] not in ("plan", "spec"):
+            continue
+        entries.append((criterion["id"], {"task_id": tid, "path": files[0],
+                                          "method": HUMAN_CHECK_METHOD, "expected": criterion["text"]}))
+    if not entries:
+        unknown.append(tid)
+    return entries
+
+
+def takeover(state, root, task_id, files, note="", checks=None, actor="human", recorder=None):
+    """人把某个任务自己做完：声明产物文件 + 验收登记，任务直接并入已完成集，跳过模型执行。"""
+    if state.get("status") == "delivered":
+        raise ValueError("已交付的会话不能再接管任务")
+    tid = str(task_id or "").strip()
+    task = next((item for item in state["tasks"] if item["task_id"] == tid), None)
+    if task is None:
+        raise ValueError(f"任务 {tid} 不存在")
+    if tid in state["done"]:
+        raise ValueError(f"任务 {tid} 已完成，无需接管")
+    if tid in state.get("takeovers", {}):
+        raise ValueError(f"任务 {tid} 已被接管")
+    names = files if isinstance(files, list) else []
+    if not names:
+        raise ValueError("接管需要声明至少一个已完成的工作区文件")
+    if len(names) > MAX_TAKEOVER_FILES:
+        raise ValueError(f"一次最多接管 {MAX_TAKEOVER_FILES} 个文件")
+    rels = []
+    for name in names:
+        rel, path = _path(root, name)
+        if not path.is_file():
+            raise ValueError(f"{rel} 不在工作区，请先把人工完成的文件放进去")
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError(f"{rel} 超过单文件上限")
+        if rel not in rels:
+            rels.append(rel)
+    entries = _takeover_checks(state, task, root, rels, checks)
+    for rel in rels:
+        state["files"][rel] = sorted(set(state["files"].get(rel, [])) | {tid})
+    for key, check in entries:
+        current = [item for item in state["checks"].get(key, []) if item["task_id"] != tid]
+        state["checks"][key] = current + [check]
+    state["done"].append(tid)
+    state["changes"][tid] = {"files": sorted(rels), "tools": [HUMAN_CHECK_METHOD]}
+    state.setdefault("takeovers", {})[tid] = {"files": sorted(rels), "note": str(note or "")[:200],
+                                              "actor": str(actor or "human")[:80], "at": _now()}
+    entry = _interaction(state, "takeover", task_id=tid, files=sorted(rels),
+                         checks=len(entries), note=str(note or "")[:200])
+    _emit(recorder, "human.decision", stage="interaction", actor=str(actor or "human"),
+          data={"action": "takeover", "task_id": tid, "files": sorted(rels), "checks": len(entries)})
+    return {"takeover": tid, "files": sorted(rels), "checks": len(entries), **entry}
+
+
+def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", allow_tests=False, on_checkpoint=None, plan_client=None, action=""):
     """Advance one batch or decision. State is persisted by the caller.
 
+    action：pause / resume 只改交互状态，不推进流水线；缺省按 status 正常推进。
+    暂停后 advance 一律不调模型，等 resume 后由下一次调用继续，保证批次边界可停。
     on_checkpoint(state)：每批成功产物落地后回调一次，供调用方把会话检查点写盘，
     避免长批次中断后丢失已完成任务。
     plan_client：规划/审查角色专用客户端（分解、返工编排、代码审查）；缺省退回 client。
     """
+    action = str(action or "").strip().lower()
+    if action == "pause":
+        result = pause(state, answer)
+        _emit(recorder, "human.decision", stage="interaction", actor="human",
+              data={"action": "pause", "batch": state.get("batch"), "reason": state.get("pause_reason", "")})
+        if on_checkpoint:
+            on_checkpoint(state)
+        return result
+    if action == "resume":
+        result = resume(state)
+        _emit(recorder, "human.decision", stage="interaction", actor="human",
+              data={"action": "resume", "batch": state.get("batch")})
+        if on_checkpoint:
+            on_checkpoint(state)
+        return result
+    if state.get("paused"):
+        return {"paused": True, "need_resume": True, "pause_reason": state.get("pause_reason", "")}
     plan_client = plan_client or client
     if stage := state.get("model_retry_stage"):
         if not client:
@@ -1497,7 +1631,15 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
     tasks = {task["task_id"]: (i, task) for i, task in enumerate(state["tasks"], 1)}
     outputs = state.setdefault("batch_outputs", {})
     drafts = state.setdefault("worker_drafts", {})
-    tids = [tid for tid in batches[state["batch"]]["task_ids"] if tid not in state["done"] and tid not in outputs]
+    batch = batches[state["batch"]]
+    tids = [tid for tid in batch["task_ids"] if tid not in state["done"] and tid not in outputs]
+    if not tids:
+        state["batch"] += 1
+        return
+    _emit(recorder, "batch.start", stage="execute", actor="orchestrator",
+          data={"batch": state["batch"] + 1, "total_batches": len(batches), "tasks": tids,
+                "parallel_limit": batch.get("parallel_limit", 0),
+                "takeovers": sorted(set(tids) & set(state.get("takeovers", {})))})
     issues = []
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(tids)))) as pool:
         jobs = {tid: pool.submit(_worker, state, tasks[tid][1], root, client, tasks[tid][0]) for tid in tids}
@@ -1540,6 +1682,10 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
         state.pop("batch_outputs")
     if on_checkpoint:
         on_checkpoint(state)
+    _emit(recorder, "batch.end", stage="execute", actor="orchestrator",
+          data={"batch": state["batch"] + 1, "done": len(clean), "failed": len(issues),
+                "files": sum(len(files) for files, _, _ in clean.values()),
+                "paused": bool(state.get("paused"))})
     if issues:
         for issue in issues:
             for tid in issue["task_ids"]:

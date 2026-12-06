@@ -1011,6 +1011,11 @@ def _session_view(session):
             state["can_retry_acceptance"] = True
             if state["question"] == "当前修复未通过。请补充处理意见以继续。":
                 state["question"] = "上一批任务的验收参数无效，可以重试当前批次。"
+        if state.get("paused"):
+            state["can_resume"] = True
+            state["pause_reason"] = state.get("pause_reason", "")
+        elif state["status"] in {"execute", "review", "repair", "acceptance"}:
+            state["can_pause"] = True
     return {"ok": True, **{key: value for key, value in session.items() if key != "baseline"}, "state": state}
 
 
@@ -1146,6 +1151,21 @@ def _workflow_session(body):
         if len(answer) > 100_000:
             raise ValueError("答复过长")
         rec, _ = _attach_run(session["run_id"])
+        action = str(body.get("action") or "").strip().lower()
+        if action == "takeover":
+            if session["kind"] != "delivery":
+                raise ValueError("仅交付会话支持任务接管")
+            summary = delivery_workflow.takeover(state, path / "workspace", body.get("task_id"),
+                                                 body.get("files"), note=str(body.get("note") or ""),
+                                                 checks=body.get("checks"), recorder=rec)
+            session["revision"] += 1
+            session["updated_at"] = _now()
+            _write_json(str(path / "state.json"), session)
+            _emit_run(rec, "workflow.step", stage=session["kind"],
+                      data={"phase": "takeover", "revision": session["revision"]})
+            return {**_session_view(session), "takeover": summary}
+        if action in {"pause", "resume"} and session["kind"] != "delivery":
+            raise ValueError("仅交付会话支持暂停与继续")
         available = _LLM_CFG.available and (session["kind"] == "requirements" or not _RULE_EXECUTE)
         client = DeepSeekClient(_LLM_CFG) if available else None
         plan_available = _PLAN_CFG.available and not _RULE_EXECUTE
@@ -1164,7 +1184,7 @@ def _workflow_session(body):
             try:
                 delivery_workflow.advance(state, path / "workspace", Pipeline(_PLAN_CFG), _orchestrate_cfg(state["orchestrate"]),
                                           client, rec, answer, allow_tests=body.get("allow_tests") is True,
-                                          on_checkpoint=_checkpoint, plan_client=plan_client)
+                                          on_checkpoint=_checkpoint, plan_client=plan_client, action=action)
             finally:
                 # 长批次中断或抛错时，已落地的成功任务也要持久化，避免整批进度丢失。
                 _checkpoint()
