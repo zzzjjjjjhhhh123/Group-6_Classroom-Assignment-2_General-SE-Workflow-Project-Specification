@@ -1295,11 +1295,14 @@ function workflowMarkup(session) {
     terminal ? (phase === "approved"
     ? '<button type="button" class="primary" data-workflow-action="handoff">将通过审查的规格送入编排</button>'
     : '<a data-workflow-download>下载已审查的交付文件</a>')
-    : (waiting && !retryStage ? '<label>答复<textarea data-workflow-answer rows="3"></textarea></label>' : '')
-      + '<button type="button" class="primary" data-workflow-action="advance">' +
-      (s.can_resume_acceptance_review ? "核对验收证据" :
-        s.can_retry_review ? "重新审查" : s.can_retry_acceptance ? "重试当前批次" :
-        retryStage ? "重试当前阶段" : waiting ? "提交答复" : "继续") + '</button>';
+    : s.can_resume
+      ? '<button type="button" class="primary" data-workflow-action="resume">继续执行</button>'
+      : (waiting && !retryStage ? '<label>答复<textarea data-workflow-answer rows="3"></textarea></label>' : '')
+        + '<button type="button" class="primary" data-workflow-action="advance">' +
+        (s.can_resume_acceptance_review ? "核对验收证据" :
+          s.can_retry_review ? "重新审查" : s.can_retry_acceptance ? "重试当前批次" :
+          retryStage ? "重试当前阶段" : waiting ? "提交答复" : "继续") + '</button>'
+        + (s.can_pause && !waiting ? '<button type="button" data-workflow-action="pause">暂停</button>' : '');
   let details;
   if (session.kind === "requirements") {
     const issues = new Map([...s.history, ...s.issues].map(item => [item.id, item]));
@@ -1366,7 +1369,26 @@ function showWorkflowSession(container, session) {
       run();
     }
     if (action === "advance") driveWorkflow(session.kind, container, session);
+    if (action === "pause" || action === "resume") toggleWorkflow(session.kind, container, session, action);
   };
+}
+
+async function toggleWorkflow(kind, container, session, action) {
+  if (workflowBusy[kind]) return;
+  workflowBusy[kind] = true;
+  const status = container.querySelector("[data-workflow-error]");
+  if (status) status.textContent = action === "pause" ? "正在暂停…" : "正在继续…";
+  let applied = false;
+  try {
+    session = await api("/api/workflow-session", {id:session.id, revision:session.revision, action});
+    showWorkflowSession(container, session);
+    applied = true;
+  } catch (error) {
+    if (status) status.textContent = error.message || String(error);
+  } finally {
+    workflowBusy[kind] = false;
+  }
+  if (applied && action === "resume") driveWorkflow(kind, container, session);
 }
 
 async function driveWorkflow(kind, container, session = null, extra = null) {
