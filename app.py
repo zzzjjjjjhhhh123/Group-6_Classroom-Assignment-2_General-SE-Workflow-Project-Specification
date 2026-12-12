@@ -252,6 +252,8 @@ def _review_payload(run_id: str) -> dict:
         "deviation": dev,
         "attribution": attr,
         "suggestions": sugs,
+        # 事件流门禁（P1）：先把"事件本身可不可信"摆在结论前面，避免用脏事件流讲故事
+        "contract": metrics.validate_flow_events(events),
         "markdown": metrics.report_markdown(meta, summary, dev, attr, sugs, events),
     }
     return review
@@ -1069,6 +1071,8 @@ def _session_view(session):
         # 可预测性指标（ADR-007 D8）与"需要你决策"的差异视图（S3/L2 汇总层）。
         summary = metrics.flow_summary(session["state"])
         state["metrics"] = summary
+        # 精简证据包（P1）：交付卡片与复盘共用同一份摘要，每条带 task_id / cycle 引用
+        state["evidence"] = metrics.flow_evidence_packet(session["state"], max_items=6)
         warnings = []
         rate = summary.get("criterion_with_exec_check_rate")
         if rate is not None and rate < VERIFY_RATE_FLOOR:

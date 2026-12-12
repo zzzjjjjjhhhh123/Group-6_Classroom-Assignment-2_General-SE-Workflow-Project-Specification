@@ -1346,6 +1346,10 @@ function workflowMarkup(session) {
         (s.metrics.repair_scope ? '　返工范围 ' + (s.metrics.repair_scope === 'global' ? '全量' : '一层下游') +
           (s.metrics.repair_scope_tasks != null ? '（' + s.metrics.repair_scope_tasks + ' 个任务）' : '') : '') +
         (s.metrics.context_chars_max ? '　上下文峰值 ' + s.metrics.context_chars_max + ' 字符' : '') + '</p>' : '') +
+      (s.evidence ? '<p style="color:#7b879b">证据包 通过 ' + s.evidence.passed.length +
+        ' / 未过 ' + s.evidence.failed.length + ' / 人工决策 ' + s.evidence.decisions.length +
+        ' / 阻断风险 ' + s.evidence.risks.length +
+        (s.evidence.truncated ? '（已截断）' : '') + '　规格指纹 ' + esc(s.evidence.spec.version || '—') + '</p>' : '') +
       (s.review_progress ? '<p>审查已完成 ' + s.review_progress.completed + ' 项，剩余 ' +
         s.review_progress.remaining + ' 项</p>' : '') +
       (s.acceptance_remaining ? '<p>待核对验收登记 ' + esc(s.acceptance_remaining) + ' 项</p>' : '') +

@@ -21,6 +21,8 @@ from executor import MAX_FILE_BYTES, _safe_relpath, _template_content, detect_pr
 from llm import IncompleteModelOutput, LLMError, LLMPaymentRequired, LLMTimeout
 from local_workspace import file_path
 from pipeline import _emit
+import discussion_obs
+import metrics
 import product_checks
 from requirements_workflow import ask
 from config import SYNTAX_CHECK_TIMEOUT
@@ -45,8 +47,8 @@ AUTHORIZATION_BLOCK_LIMIT = 2
 # 这里给一个与"人类回答次数"无关的硬上限，避免 10 轮 8 轮地空转。
 MAX_REPAIR_CYCLE = 6
 # 阻断级问题（F-5）：这些必须修完才能交付；提示级问题才允许"带已知问题交付"由人放行。
-BLOCKING_REASONS = {"scope_dead_end", "authorization_dead_end", "invalid_acceptance_check",
-                    "test_tampered", "spec_drift", "conflict", "payment_required"}
+# 判定口径放在 metrics 里与复盘/证据包共用，这里只做别名，避免两份清单各自漂移。
+BLOCKING_REASONS = metrics.BLOCKING_REASONS
 # 人工接管任务时登记的证据方法：文件必须真实存在，语义由接管人负责，复盘可区分人与模型。
 HUMAN_CHECK_METHOD = "human_confirmed"
 # 交付档位（ADR-007 S5）：demo=跑通即可、跳过签收；course=必须人工签收才写回与允许打包。
@@ -152,7 +154,11 @@ def start(spec_text, result, allow_tests=False, require_product_checks=False, we
                         for i, text in enumerate(task["acceptance_criteria"], 1))
     criteria.extend(_criterion(f"SPEC-AC{i}", "", text, "spec", [])
                     for i, text in enumerate(spec["acceptance"], 1))
-    return {"status": "execute", "spec_text": spec_text, "spec_version": hashlib.sha256(spec_text.encode()).hexdigest(),
+    # 冻结清单与流程一共用同一口径（discussion_obs.freeze_manifest）：strip 后哈希 + 字数 + 依赖引用，
+    # 这样流程一产出的清单能被流程二直接复核，不会出现"两边各算一套哈希、互判漂移"（P0）。
+    freeze = discussion_obs.freeze_manifest(spec_text, source="workflow-start")
+    return {"status": "execute", "spec_text": spec_text, "spec_version": freeze["sha256"],
+            "spec_freeze": freeze,
             "spec": spec, "tasks": tasks, "plan": result["plan"], "criteria": criteria, "checks": {},
             "cycle": 1, "batch": 0, "done": [], "issues": [], "history": [], "files": {}, "changes": {},
             "question": "", "answer": "", "allow_tests": allow_tests,
@@ -685,13 +691,22 @@ def _issue_fingerprint(issue):
 
 
 def assert_spec_frozen(state):
-    """规格一经发起交付即冻结：目标被改动必须重新走流程一，不能半路换靶子（ADR-007 D1）。"""
+    """规格一经发起交付即冻结：目标被改动必须重新走流程一，不能半路换靶子（ADR-007 D1）。
+
+    复核优先用冻结清单（sha256 + chars，与流程一同口径）；旧会话只有裸哈希时退回哈希比对，
+    两种口径都容忍"正文尾部空白差异"，避免历史会话一升级就被判漂移。
+    """
     text = state.get("spec_text")
+    manifest = state.get("spec_freeze")
     recorded = state.get("spec_version")
-    if text is None or not recorded:
+    if text is None or not (manifest or recorded):
         return
-    if hashlib.sha256(text.encode("utf-8")).hexdigest() != recorded:
-        raise ValueError("设计规格在交付过程中被修改，请重新发起交付")
+    if isinstance(manifest, dict) and discussion_obs.verify_spec_freeze(text, manifest):
+        return
+    if recorded and recorded in (discussion_obs.spec_fingerprint(text),
+                                 hashlib.sha256(text.encode("utf-8")).hexdigest()):
+        return
+    raise ValueError("设计规格在交付过程中被修改，请重新发起交付")
 
 
 def _task_scope(task, state=None):
@@ -1573,7 +1588,7 @@ def _repair(state, pipeline, cfg, client, recorder):
         state.update(status="waiting", repair_cap_reached=True,
                      question=(f"已达返工总轮次上限（{MAX_REPAIR_CYCLE} 轮，不随人工答复重置）。"
                                "可以带已知问题交付（仅提示级问题），或修改任务契约 / 规格后重新开始一轮。"))
-        _emit(recorder, "repair.cap", stage="repair", actor="orchestrator",
+        _emit(recorder, "repair.cap", stage="repair", actor="orchestrator", status="warn",
               data={"cycle": state["cycle"], "limit": MAX_REPAIR_CYCLE})
         return
     if not client:
@@ -1603,6 +1618,9 @@ def _repair(state, pipeline, cfg, client, recorder):
                  '若无合理拆法，请给出 question。仅安排 allowed_project_commands 列出的程序，'
                  '未授权时只安排语法检查和编写测试，HTTP 验证可用 Python urllib.request。',
                  {**_fit_context(state, {**_context(state), "tasks": state["tasks"], "done_task_ids": state["done"],
+                                            # 精简证据包（P1）：替代把整份 history/issues 塞进 prompt，
+                                            # 每条带 task_id / cycle 引用，模型能回指但不会被"报告洪水"淹掉。
+                                            "evidence": metrics.flow_evidence_packet(state, max_items=8),
                                             "required_split_task_ids": sorted(exhausted),
                                             "previous_plan_error": error, **_tools_context(state)})})
             _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted, only_tool_limits)
@@ -1929,17 +1947,13 @@ def issue_severity(issue):
 
     阻断级的共同点是"结构性/安全性"，不是文风或覆盖率意见：契约死局、缺授权、
     验收参数无效、测试被篡改、规格漂移、合并冲突、额度受限。
+    实现在 metrics（与复盘/证据包共用同一口径），这里只是转发。
     """
-    if issue.get("reason") in BLOCKING_REASONS:
-        return "blocking"
-    message = str(issue.get("message") or "")
-    if any(word in message for word in ("被修改或删除", "规格在交付过程中被修改", "无法解决")):
-        return "blocking"
-    return "warning"
+    return metrics.issue_severity(issue)
 
 
 def blocking_issues(state):
-    return [issue for issue in (state.get("issues") or []) if issue_severity(issue) == "blocking"]
+    return metrics.blocking_issues(state)
 
 
 def deliver_with_issues(state, note=""):
@@ -2101,7 +2115,10 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
             return
         issues, evidence = result
         state["history"].append({"cycle": state["cycle"], "evidence": evidence, "issues": issues})
-        _emit(recorder, "review.result", stage="review", actor="review-agent", data={"cycle": state["cycle"], "issues": len(issues)})
+        _emit(recorder, "review.result", stage="review", actor="review-agent",
+              status="warn" if issues else "ok",
+              data={"cycle": state["cycle"], "issues": len(issues),
+                    "blocking": len([issue for issue in issues if metrics.issue_severity(issue) == "blocking"])})
         if not issues:
             state.update(status="delivered", issues=[], review_digest="", review_keys=[], stall_rounds=0)
             return
@@ -2193,7 +2210,8 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
     if issues:
         for issue in issues:
             for tid in issue["task_ids"]:
-                _emit(recorder, "task.fail", stage="execute", actor="execution-agent", data={"task_id": tid, "reason": issue["message"]})
+                _emit(recorder, "task.fail", stage="execute", actor="execution-agent", status="warn",
+                      data={"task_id": tid, "cycle": state["cycle"], "reason": issue["message"]})
         if any(_payment_issue(issue) for issue in issues):
             state.update(status="waiting", payment_retry_stage="execute", question=PAYMENT_QUESTION, issues=issues)
         else:

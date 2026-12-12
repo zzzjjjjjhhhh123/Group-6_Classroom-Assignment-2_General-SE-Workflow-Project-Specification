@@ -62,7 +62,9 @@ class SpecFreezeTest(unittest.TestCase):
         self.assertIn("规格", str(ctx.exception))
 
     def test_frozen_check_is_noop_without_recorded_version(self):
+        # 现在有两种记录形式（裸哈希 / 冻结清单），"没有记录"要把两者都清掉才算
         self.state["spec_version"] = ""
+        self.state.pop("spec_freeze", None)
         self.state["spec_text"] = "随便改"
         self.assertIsNone(dw.assert_spec_frozen(self.state))
 
