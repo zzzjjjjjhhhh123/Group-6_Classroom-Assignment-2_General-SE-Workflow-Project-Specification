@@ -198,6 +198,191 @@ def _group_calls(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(grouped.values(), key=lambda x: x["total_ms"], reverse=True)
 
 
+def _median(values: List[int]) -> Optional[float]:
+    if not values:
+        return None
+    items = sorted(values)
+    middle = len(items) // 2
+    if len(items) % 2:
+        return float(items[middle])
+    return (items[middle - 1] + items[middle]) / 2
+
+
+def flow_summary(state: Dict[str, Any]) -> Dict[str, Any]:
+    """流程二会话级可预测性指标（ADR-007 D8）：只读 state，算不出来的给 None。
+
+    与 `summarize` 的区别：那个是事后按 run 事件流复盘，这个是在会话进行中
+    回答"这次交付稳不稳"，供 `_session_view` 直接挂给前端。
+    """
+    state = state or {}
+    tasks = state.get("tasks") or []
+    changes = state.get("changes") or {}
+    checks = state.get("checks") or {}
+    issues = state.get("issues") or []
+    cycle = int(_num(state.get("cycle"), 1)) or 1
+    context_stats = state.get("context_stats") or {}
+
+    executable = {"unit_test", "project_command"}
+    with_checks = [items for items in checks.values() if items]
+    exec_covered = [items for items in with_checks
+                    if any(str(check.get("method")) in executable for check in items)]
+    impacts = state.get("impact_scope") or []
+    last_impact = impacts[-1] if impacts else {}
+
+    return {
+        "task_count": len(tasks),
+        "done_count": len(state.get("done") or []),
+        "cycle": cycle,
+        "repair_rounds": max(0, cycle - 1),
+        "first_pass": cycle == 1 and not issues,
+        # 返工影响域（ADR-007 S4）：direct=只重跑一层下游，global=连续无进展退回全量
+        "repair_scope": last_impact.get("mode"),
+        "repair_scope_tasks": len(last_impact.get("tasks") or []) if last_impact else None,
+        "scope_violations": len(state.get("scope_violations") or []),
+        "test_tampered": sum(1 for issue in issues if issue.get("reason") == "test_tampered"),
+        "ungrounded_issues": sum(1 for issue in issues if issue.get("ungrounded")),
+        "files_per_task_median": _median([len((value or {}).get("files") or []) for value in changes.values()]),
+        "criterion_with_exec_check_rate": (round(len(exec_covered) / len(with_checks), 3)
+                                           if with_checks else None),
+        "criterion_total": len(checks),
+        "context_chars_max": context_stats.get("max_after"),
+        "context_chars_before_max": context_stats.get("max_before"),
+        "context_truncated_calls": context_stats.get("truncated", 0),
+        "context_budget": context_stats.get("budget"),
+    }
+
+
+# ---------------------------------------------------------------- 问题分级（唯一口径）
+#
+# 阻断级 = 结构性/安全性问题，必须修完才能交付；其余一律提示级，可由人放行。
+# 放在这里是因为「流程二状态机」和「复盘/证据包」都要用同一套判定，各存一份必然漂移。
+
+BLOCKING_REASONS = {"scope_dead_end", "authorization_dead_end", "invalid_acceptance_check",
+                    "test_tampered", "spec_drift", "conflict", "payment_required"}
+BLOCKING_HINTS = ("被修改或删除", "规格在交付过程中被修改", "无法解决")
+
+
+def issue_severity(issue: Dict[str, Any]) -> str:
+    issue = issue or {}
+    if issue.get("reason") in BLOCKING_REASONS:
+        return "blocking"
+    message = str(issue.get("message") or "")
+    if any(word in message for word in BLOCKING_HINTS):
+        return "blocking"
+    return "warning"
+
+
+def blocking_issues(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [issue for issue in ((state or {}).get("issues") or []) if issue_severity(issue) == "blocking"]
+
+
+def flow_evidence_packet(state: Dict[str, Any], max_items: int = 12) -> Dict[str, Any]:
+    """流程二精简证据包（借鉴讨论层 `evidence_packet`，P1）。
+
+    把会话压成自包含摘要：通过任务 / 未过任务 / 人工决策 / 阻断风险 / 规格指纹，
+    每条带 task_id 或 cycle 引用，超出上限只报条数。用途三处：
+    返工编排的输入（替代整份 history）、交付卡片摘要、复盘页数据源。
+    """
+    state = state or {}
+    tasks = {str(task.get("task_id")): task for task in state.get("tasks") or []}
+    changes = state.get("changes") or {}
+    done = [str(tid) for tid in state.get("done") or []]
+    issues = state.get("issues") or []
+
+    passed = [{"task_id": tid, "title": str((tasks.get(tid) or {}).get("title") or "")[:40],
+               "files": len(((changes.get(tid) or {}).get("files")) or [])}
+              for tid in done]
+    failed, seen = [], set()
+    for issue in issues:
+        ids = [str(tid) for tid in issue.get("task_ids") or []] or [""]
+        for tid in ids:
+            key = (tid, str(issue.get("message") or "")[:80])
+            if key in seen:
+                continue
+            seen.add(key)
+            failed.append({"task_id": tid, "severity": issue_severity(issue),
+                           "reason": str(issue.get("reason") or ""),
+                           "message": str(issue.get("message") or "")[:160],
+                           "ref": f"cycle:{state.get('cycle') or 1}"})
+    decisions = [{"cycle": item.get("cycle"), "question": str(item.get("question") or "")[:120],
+                  "answer": str(item.get("answer") or "")[:160]}
+                 for item in state.get("user_decisions") or []]
+    risks = [{"task_id": ",".join(str(tid) for tid in issue.get("task_ids") or []),
+              "message": str(issue.get("message") or "")[:160],
+              "ref": f"cycle:{state.get('cycle') or 1}"}
+             for issue in issues if issue_severity(issue) == "blocking"]
+
+    result: Dict[str, Any] = {}
+    overflow: Dict[str, int] = {}
+    for key, values in (("passed", passed), ("failed", failed),
+                        ("decisions", decisions), ("risks", risks)):
+        result[key] = values[:max_items]
+        if len(values) > max_items:
+            overflow[key] = len(values) - max_items
+    result.update({
+        "spec": {"version": str(state.get("spec_version") or "")[:12],
+                 "frozen": bool(state.get("spec_freeze")),
+                 "cycle": state.get("cycle") or 1,
+                 "tasks": len(tasks), "criteria": len(state.get("criteria") or []),
+                 "gate_profile": state.get("gate_profile") or "course"},
+        "status": state.get("status") or "",
+        "overflow": overflow,
+        "truncated": bool(overflow),
+    })
+    return result
+
+
+# ---------------------------------------------------------------- 事件契约门禁（P1）
+
+
+FLOW_EVENT_MIN_FIELDS = ("type", "actor")
+FLOW_STATUSES = ("ok", "warn", "fail")
+FLOW_EVENTS_NEED_TASK = ("task.start", "task.done", "task.fail", "task.blocked", "task.retry")
+FLOW_EVENTS_NEED_CYCLE = ("batch.start", "review.result", "repair.plan", "repair.cap")
+
+
+def validate_flow_events(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """流程二事件流门禁：先确认事件可信，再谈复盘结论（对标讨论层 V1.4）。
+
+    只校验不修改：seq 连续、必填字段、status 枚举、关键事件带 task_id/cycle。
+    """
+    errors: List[str] = []
+    warnings: List[str] = []
+    seqs: List[int] = []
+    flow_count = 0
+    for index, event in enumerate(events or []):
+        if not isinstance(event, dict):
+            errors.append(f"#{index} 事件不是对象")
+            continue
+        seq = event.get("seq")
+        if isinstance(seq, int):
+            seqs.append(seq)
+        else:
+            errors.append(f"#{index} seq 不是整数")
+        etype = str(event.get("type") or "")
+        if not etype:
+            errors.append(f"#{index} 缺少 type")
+            continue
+        if etype.startswith(("discussion.", "human.", "llm.", "stage.")):
+            continue
+        flow_count += 1
+        for field in FLOW_EVENT_MIN_FIELDS:
+            if not event.get(field):
+                warnings.append(f"#{index} {etype} 缺少 {field}")
+        status = event.get("status")
+        if status is not None and status not in FLOW_STATUSES:
+            errors.append(f"#{index} {etype} 的 status 非法：{status}")
+        data = event.get("data") or {}
+        if etype in FLOW_EVENTS_NEED_TASK and not data.get("task_id"):
+            warnings.append(f"#{index} {etype} 缺少 task_id，无法落到任务")
+        if etype in FLOW_EVENTS_NEED_CYCLE and data.get("cycle") is None:
+            warnings.append(f"#{index} {etype} 缺少 cycle，无法对齐返工轮次")
+    if seqs and seqs != list(range(seqs[0], seqs[0] + len(seqs))):
+        errors.append("事件 seq 不连续（可能存在续写重开）")
+    return {"ok": not errors, "errors": errors[:20], "warnings": warnings[:20],
+            "event_count": len(events or []), "flow_events": flow_count}
+
+
 def _span_ms(start: str, end: str) -> int:
     if not start or not end:
         return 0

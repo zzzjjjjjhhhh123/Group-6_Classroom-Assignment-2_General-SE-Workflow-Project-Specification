@@ -1,10 +1,10 @@
 """Resumable, issue-by-issue discussion and independent specification review."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 
+import discussion_obs
 from spec_parser import parse_spec
 
 
@@ -80,7 +80,9 @@ def advance(state, client=None, answer=""):
                 state["issues"] = []
                 state["phase"] = "intake"
             else:
-                state["spec_version"] = hashlib.sha256(state["draft"].encode()).hexdigest()
+                # 与流程二共用同一冻结口径（strip 后哈希）：同一份规格在两条流程里版本号一致，
+                # 下游才能用冻结清单复核"交付的到底是不是审批过的那一版"。
+                state["spec_version"] = discussion_obs.spec_fingerprint(state["draft"])
                 state["phase"] = "approved"
 
 
