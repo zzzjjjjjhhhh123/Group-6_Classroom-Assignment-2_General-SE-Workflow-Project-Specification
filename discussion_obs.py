@@ -9,9 +9,36 @@
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, List, Optional
 
 STANCES = ("支持", "反驳", "补充")
+MODEL_MODES = ("模型收敛", "模型生成（多体讨论）")
+
+
+def spec_fingerprint(text: str) -> str:
+    """规格正文的 sha256——冻结与漂移检测共用的唯一口径。"""
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+
+
+def freeze_manifest(text: str, **links: Any) -> Dict[str, Any]:
+    """把讨论结论冻结成可校验清单：哈希 + 依赖引用 + 拍板结论。
+
+    借鉴“门禁靠哈希不靠口头状态”：下游消费前可用 verify_spec_freeze 复核。
+    links 只是引用，不参与哈希，避免元数据变化误报漂移。
+    """
+    body = (text or "").strip()
+    return {"kind": "design-spec", "sha256": spec_fingerprint(body),
+            "chars": len(body), "depends_on": dict(links or {})}
+
+
+def verify_spec_freeze(text: str, manifest: Dict[str, Any]) -> bool:
+    """正文与冻结清单是否一致；清单缺字段时一律判失败。"""
+    if not isinstance(manifest, dict):
+        return False
+    body = (text or "").strip()
+    return (manifest.get("sha256") == spec_fingerprint(body)
+            and manifest.get("chars") == len(body))
 
 
 def _call_ms(calls: List[Dict[str, Any]], stage: str, role: str) -> int:
@@ -283,6 +310,123 @@ def emit_requirements_diff(rec: Any, before: Dict[str, Any], after: Dict[str, An
     return count
 
 
+def validate_discussion_events(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """V1.4：观测自身的质量门禁——先确认事件流可信，再谈复盘结论。
+
+    只做契约校验，不修改事件。返回 ok/errors/warnings，供复盘接口一并展示。
+    """
+    errors: List[str] = []
+    warnings: List[str] = []
+    seqs: List[int] = []
+    for index, event in enumerate(events or []):
+        if not isinstance(event, dict):
+            errors.append(f"#{index} 事件不是对象")
+            continue
+        seq = event.get("seq")
+        if isinstance(seq, int):
+            seqs.append(seq)
+        else:
+            errors.append(f"#{index} seq 不是整数")
+        etype = event.get("type") or ""
+        if not etype:
+            errors.append(f"#{index} 缺少 type")
+            continue
+        if not etype.startswith("discussion."):
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            errors.append(f"#{index} {etype} 的 data 不是对象")
+            continue
+        if etype == "discussion.speak":
+            if not data.get("role"):
+                errors.append(f"#{index} discussion.speak 缺少 role")
+            if "phase" not in data and "topic" not in data:
+                errors.append(f"#{index} discussion.speak 既无 phase 也无 topic")
+            if "round" in data and not isinstance(data["round"], int):
+                errors.append(f"#{index} discussion.speak 的 round 不是整数")
+        elif etype == "discussion.critique":
+            if not data.get("role"):
+                errors.append(f"#{index} discussion.critique 缺少 role")
+            for item in data.get("critiques") or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("stance") not in STANCES:
+                    errors.append(f"#{index} 非法 stance：{item.get('stance')}")
+                if item.get("target_role") and item.get("target_role") == item.get("role"):
+                    errors.append(f"#{index} 互评目标不能是自己")
+        elif etype == "discussion.rebuttal":
+            for item in data.get("rebuttals") or []:
+                if isinstance(item, dict) and item.get("target_role") and item.get("target_role") == item.get("role"):
+                    errors.append(f"#{index} 回应目标不能是自己")
+        elif etype == "discussion.issue":
+            if data.get("action") not in ("open", "summarize"):
+                errors.append(f"#{index} discussion.issue 的 action 非法")
+            if not data.get("topic") or not data.get("topic_id"):
+                warnings.append(f"#{index} discussion.issue 缺 topic/topic_id，无法按议题回放")
+        elif etype == "discussion.defense":
+            if not data.get("code"):
+                errors.append(f"#{index} discussion.defense 缺少 code")
+        elif etype == "discussion.clarify" and not data.get("question"):
+            errors.append(f"#{index} discussion.clarify 缺少 question")
+        elif etype == "discussion.decision" and not data.get("answer"):
+            warnings.append(f"#{index} discussion.decision 的 answer 为空")
+    if seqs and seqs != list(range(seqs[0], seqs[0] + len(seqs))):
+        errors.append("事件 seq 不连续（可能存在续写重开）")
+    return {"ok": not errors, "errors": errors[:20], "warnings": warnings[:20],
+            "event_count": len(events or []), "discussion_events": sum(
+                1 for e in events or [] if isinstance(e, dict) and str(e.get("type") or "").startswith("discussion."))}
+
+
+def evidence_packet(events: List[Dict[str, Any]], max_items: int = 12) -> Dict[str, Any]:
+    """V1.4：把事件流压成自包含证据包，避免把完整辩论稿塞给下游造成上下文爆炸。
+
+    每条都带 seq 引用；只保留结论、分歧、待拍板风险和规格指纹。
+    """
+    agreed: List[Dict[str, Any]] = []
+    diverged: List[Dict[str, Any]] = []
+    decisions: List[Dict[str, Any]] = []
+    risks: List[Dict[str, Any]] = []
+    spec: Dict[str, Any] = {}
+    overflow: Dict[str, int] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        data = event.get("data") or {}
+        if not isinstance(data, dict):
+            continue
+        etype = event.get("type") or ""
+        ref = f"seq:{event.get('seq', '?')}"
+        if etype == "discussion.issue" and data.get("action") == "summarize":
+            item = {"topic": data.get("topic") or "", "summary": str(data.get("summary") or "")[:160], "ref": ref}
+            (agreed if data.get("outcome") == "agreed" else diverged).append(item)
+        elif etype == "discussion.decision":
+            decisions.append({"question": str(data.get("question") or "")[:120],
+                              "answer": str(data.get("answer") or "")[:160], "ref": ref})
+        elif etype == "discussion.defense" and data.get("code") == "MAX_ROUNDS_EXCEEDED":
+            diverged.append({"topic": data.get("topic") or "", "summary": str(data.get("detail") or "")[:160], "ref": ref})
+        elif etype == "discussion.consensus":
+            spec.update({"mode": data.get("mode") or "", "spec_version": data.get("spec_version") or "",
+                         "agreed_count": data.get("agreed_count") or 0, "diverged_count": data.get("diverged_count") or 0})
+        elif etype == "discussion.draft":
+            spec.setdefault("markdown_chars", data.get("markdown_chars") or 0)
+        elif etype == "discussion.speak":
+            for point in data.get("points") or []:
+                risk = point.get("risk") or {} if isinstance(point, dict) else {}
+                if risk.get("need_human"):
+                    risks.append({"content": str(risk.get("content") or "")[:120],
+                                  "severity": risk.get("severity") or "", "ref": ref})
+    result: Dict[str, Any] = {}
+    for key, values in (("agreed", agreed), ("diverged", diverged),
+                        ("decisions", decisions), ("risks", risks)):
+        result[key] = values[:max_items]
+        if len(values) > max_items:
+            overflow[key] = len(values) - max_items
+    result["spec"] = spec
+    result["overflow"] = overflow
+    result["truncated"] = bool(overflow)
+    return result
+
+
 def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
     """从事件列表计算讨论复盘统计（事后追溯复盘的数据源）。
 
@@ -323,6 +467,100 @@ def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
         if topic:
             speak_by_topic[topic] = speak_by_topic.get(topic, 0) + 1
 
+    # V1.3 讨论质量门禁：不把模板/规则兜底伪装成真实交锋。
+    mode = ""
+    for e in reversed(consensus or moderate):
+        mode = (e.get("data") or {}).get("mode") or ""
+        if mode:
+            break
+    model_backed = mode in MODEL_MODES
+    has_discussion = bool(speak or opened)
+    stance_total = sum(stances.values())
+    diversity = sum(1 for value in stances.values() if value > 0)
+    target_roles = set()
+    for e in critique + rebuttal:
+        data = e.get("data") or {}
+        for item in (data.get("critiques") or []) + (data.get("rebuttals") or []):
+            if isinstance(item, dict) and item.get("target_role"):
+                target_roles.add(item["target_role"])
+    need_human = (consensus[-1].get("data") or {}).get("need_human_count") or 0 if consensus else 0
+    warnings: List[str] = []
+    if has_discussion and not model_backed:
+        warnings.append("非模型收敛：当前结论来自模板/规则兜底，不能作为真实交锋证据")
+    if stance_total and diversity <= 1:
+        warnings.append("立场分布退化：三分类立场实际只出现一类，互评质量信号失真")
+    if need_human > 3:
+        warnings.append(f"拍板点堆积：{need_human} 个 need_human 一次性留给人类，建议逐议题裁决")
+    if defense:
+        warnings.append(f"讨论中出现 {len(defense)} 次防御/降级事件，需核对降级动作")
+    if critique and not target_roles:
+        warnings.append("互评没有可识别的 target_role，无法核查交叉批注覆盖范围")
+    if not model_backed and not has_discussion:
+        warnings.append("没有讨论事件，无法判断讨论是否发生")
+    if not has_discussion:
+        verdict = "no_discussion"
+    elif not model_backed:
+        verdict = "formal_only"
+    elif stance_total and diversity <= 1:
+        verdict = "stance_degenerate"
+    elif need_human > 3:
+        verdict = "needs_human_triage"
+    elif defense:
+        verdict = "degraded"
+    else:
+        verdict = "substantive"
+    quality = {
+        "verdict": verdict,
+        "mode": mode,
+        "model_backed": model_backed,
+        "stance_diversity": diversity,
+        "target_role_coverage": len(target_roles),
+        "need_human": need_human,
+        "warnings": warnings,
+    }
+    spec_version = (consensus[-1].get("data") or {}).get("spec_version") or "" if consensus else ""
+    quality["hash_verified"] = bool(
+        spec_version and len(spec_version) == 64
+        and all(ch in "0123456789abcdef" for ch in spec_version)
+    )
+
+    # V1.4：验证质量 / 人工闸门 / 分级回退 / 压缩摘要
+    contract = validate_discussion_events(events)
+    quality["contract_ok"] = contract["ok"]
+    if need_human and not decision:
+        gate_status = "unresolved"
+    elif need_human:
+        gate_status = "resolved"
+    else:
+        gate_status = "not_needed"
+    human_gates = {
+        "need_human": need_human,
+        "decision_count": len(decision),
+        "clarify_count": len(clarify),
+        "status": gate_status,
+    }
+    rollback_to_intake = sum(1 for e in defense if (e.get("data") or {}).get("code") == "REVIEW_REJECTED")
+    rollback_to_intake += outcome_count.get("changes", 0)
+    ask_user = sum(1 for e in defense if (e.get("data") or {}).get("code") == "MAX_ROUNDS_EXCEEDED")
+    rollback_funnel = {
+        "to_intake": rollback_to_intake,
+        "ask_user": ask_user,
+        "degraded": max(0, len(defense) - rollback_to_intake - ask_user),
+    }
+    digest = {
+        "verdict": verdict,
+        "mode": mode,
+        "model_backed": model_backed,
+        "events": len(events or []),
+        "issues": len(opened),
+        "need_human": need_human,
+        "human_gate": gate_status,
+        "rollback": rollback_funnel,
+        "contract_ok": contract["ok"],
+        "spec_hash": spec_version[:12],
+        "warnings": warnings[:3],
+    }
+
     return {
         "speak": [
             {
@@ -347,6 +585,11 @@ def discussion_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
         "clarify_count": len(clarify),
         "decision_count": len(decision),
         "draft": (draft[-1].get("data") or None) if draft else None,
+        "quality": quality,
+        "digest": digest,
+        "human_gates": human_gates,
+        "rollback_funnel": rollback_funnel,
+        "contract_check": contract,
         "defense": {
             "total": len(defense),
             "by_code": by_code,

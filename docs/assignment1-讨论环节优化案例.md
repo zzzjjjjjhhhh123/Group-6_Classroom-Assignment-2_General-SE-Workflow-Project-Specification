@@ -52,4 +52,18 @@
 
 - 问题一、问题二：涉及讨论引擎逻辑（他人模块），本轮不改，作为优化建议提交；
 - 问题三：观测侧已完成（预留字段），引擎侧为后续迭代项；
+- V1.4 观测层补强：新增自校验、人工闸门、回退漏斗与证据包字段，详见 ADR-006 §9；不改事件 type，不改讨论引擎；
 - 全部结论可由 `assignment1-discussion` 分支的测试与 `_collect_cases.py` 同款流程复现。
+
+## 5. 老师反馈对应的观测补强（仅观测层）
+
+老师对三组方案的点评指出：轻量流程性价比高，但大型项目容易出现上下文爆炸、报告洪水和单一回退；严肃场景要保留人工审核与关键节点决策；多层 Super Agent / 主 DEV 编排自由度更高，但“仅供参考，不做大作业迭代依据”。本轮只在作业1 观测层做可验证的补强，不实现组3 的多层编排。
+
+| 老师关注点 | 观测层对应字段 | 说明 |
+|---|---|---|
+| 验证质量：结论是否真实交锋而非规则兜底 | `quality.verdict/model_backed/contract_ok/hash_verified` | 先校验事件契约，再区分 `substantive/formal_only/degraded` 等状态；规格冻结靠 SHA-256 复核，不靠口头状态 |
+| 上下文爆炸 / 报告洪水 | `digest`、`evidence_packet()` | 复盘优先读精简摘要；证据包只保留结论、分歧、决策、风险和规格指纹，每条带 `seq:` 引用，超出 `max_items` 只记溢出数量 |
+| 单一回退 | `rollback_funnel` | 明确区分 `to_intake`（审查打回/议题返工）、`ask_user`（超轮次问用户）、`degraded`（其他降级），不再把所有防御事件混成一个总数 |
+| 人工审核与关键节点决策 | `human_gates`、`digest.human_gate` | 记录 `need_human/decision_count/clarify_count`，状态分为 `unresolved/resolved/not_needed`；观测只记录事实，不代替用户拍板 |
+
+这些字段全部是 `discussion-summary` 返回值上的纯新增，事件流与 ADR-006 既有契约不变。因此本案例既能回应老师提出的质量与成本问题，也不会把“仅供参考”的建议变成未经授权的引擎改动。

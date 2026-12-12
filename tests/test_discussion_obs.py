@@ -5,7 +5,15 @@ import json
 import tempfile
 import unittest
 
-from discussion_obs import discussion_summary, emit_defense, emit_discussion_events
+from discussion_obs import (
+    discussion_summary,
+    emit_defense,
+    emit_discussion_events,
+    evidence_packet,
+    freeze_manifest,
+    validate_discussion_events,
+    verify_spec_freeze,
+)
 from observability import RunRecorder, read_events
 
 
@@ -158,6 +166,149 @@ class TestDiscussionSummary(unittest.TestCase):
         self.assertEqual(s["defense"]["by_code"], {"ROLE_EMPTY_VIEW": 1})
         self.assertEqual(s["moderate"]["requirement_count"], 14)
         self.assertEqual(s["converge"]["mode"], "模型收敛")
+
+    def test_quality_gate_marks_template_discussion_as_formal_only(self):
+        """V1.3：规则收敛不得被复盘当成真实交锋。"""
+        draft = _fake_draft()
+        draft["mode"] = "快速模板"
+        draft["converge_mode"] = "规则收敛"
+        with tempfile.TemporaryDirectory() as root:
+            rec = RunRecorder.start(root, template="idea-to-spec")
+            emit_discussion_events(rec, draft)
+            emit_discussion_events(rec, draft, round2_only=True)
+            events = read_events(root, rec.run_id)
+        quality = discussion_summary(events)["quality"]
+        self.assertEqual(quality["verdict"], "formal_only")
+        self.assertFalse(quality["model_backed"])
+        self.assertTrue(any("非模型收敛" in w for w in quality["warnings"]))
+        self.assertTrue(any("拍板点堆积" in w for w in quality["warnings"]))
+        self.assertGreaterEqual(quality["target_role_coverage"], 2)
+
+    def test_quality_gate_accepts_model_backed_discussion(self):
+        with tempfile.TemporaryDirectory() as root:
+            rec = RunRecorder.start(root, template="idea-to-spec")
+            draft = _fake_draft()
+            emit_discussion_events(rec, draft)
+            emit_discussion_events(rec, draft, round2_only=True)
+            events = read_events(root, rec.run_id)
+        quality = discussion_summary(events)["quality"]
+        self.assertTrue(quality["model_backed"])
+        self.assertEqual(quality["verdict"], "needs_human_triage")
+        self.assertFalse(any("非模型收敛" in w for w in quality["warnings"]))
+
+    def test_spec_freeze_detects_drift(self):
+        """冻结清单靠 sha256 + 长度复核，正文一改就判漂移。"""
+        text = "# 产品：演示\n\n## 验收条件\n- 可发布\n"
+        manifest = freeze_manifest(text, spec_version="abc", issues=4, cycle=1)
+        self.assertEqual(manifest["kind"], "design-spec")
+        self.assertEqual(len(manifest["sha256"]), 64)
+        self.assertTrue(verify_spec_freeze(text + "\n", manifest))
+        self.assertFalse(verify_spec_freeze(text + "- 新增需求\n", manifest))
+        self.assertFalse(verify_spec_freeze(text, {}))
+        self.assertEqual(manifest["depends_on"], {"spec_version": "abc", "issues": 4, "cycle": 1})
+
+
+class TestDiscussionQualityV14(unittest.TestCase):
+    """V1.4：观测自校验、人工闸门、分级回退与证据包压缩。"""
+
+    def _events(self, draft=None):
+        tmp = tempfile.TemporaryDirectory()
+        rec = RunRecorder.start(tmp.name, template="idea-to-spec")
+        draft = draft or _fake_draft()
+        emit_discussion_events(rec, draft)
+        emit_discussion_events(rec, draft, round2_only=True)
+        return tmp, read_events(tmp.name, rec.run_id)
+
+    def test_contract_validator_catches_broken_seq_and_bad_stance(self):
+        tmp, events = self._events()
+        try:
+            self.assertTrue(validate_discussion_events(events)["ok"])
+            bad = [dict(e) for e in events]
+            bad[1] = {**bad[1], "seq": bad[0]["seq"]}
+            result = validate_discussion_events(bad)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any("seq 不连续" in x for x in result["errors"]))
+
+            bad2 = [dict(e) for e in events]
+            for e in bad2:
+                if e["type"] == "discussion.critique":
+                    e["data"] = {"role": e["actor"],
+                                 "critiques": [{"role": "技术挑刺", "target_role": "商业分析", "stance": "同意"}]}
+                    break
+            result2 = validate_discussion_events(bad2)
+            self.assertFalse(result2["ok"])
+            self.assertTrue(any("非法 stance" in x for x in result2["errors"]))
+        finally:
+            tmp.cleanup()
+
+    @staticmethod
+    def _append(events, etype, data):
+        seq = max([e.get("seq", 0) for e in events if isinstance(e, dict)], default=0) + 1
+        events.append({"seq": seq, "type": etype, "stage": "requirements",
+                       "actor": "测试", "status": "ok", "data": data})
+
+    def test_human_gate_and_rollback_funnel(self):
+        tmp, events = self._events()
+        try:
+            s = discussion_summary(events)
+            self.assertEqual(s["human_gates"]["status"], "unresolved")  # need_human=4，还没有裁决事件
+            self.assertEqual(s["human_gates"]["need_human"], 4)
+            self.assertEqual(s["digest"]["human_gate"], "unresolved")
+
+            self._append(events, "discussion.decision",
+                         {"question": "要不要做支付？", "answer": "首版不做", "cycle": 1})
+            s2 = discussion_summary(events)
+            self.assertEqual(s2["human_gates"]["status"], "resolved")
+            self.assertEqual(s2["human_gates"]["decision_count"], 1)
+            self.assertEqual(s2["digest"]["human_gate"], "resolved")
+        finally:
+            tmp.cleanup()
+
+    def test_rollback_funnel_counts_review_rejection_and_ask_user(self):
+        tmp, events = self._events()
+        try:
+            self._append(events, "discussion.defense",
+                         {"code": "REVIEW_REJECTED", "detail": "审查打回",
+                          "action": "return_to_intake", "phase": "review"})
+            self._append(events, "discussion.defense",
+                         {"code": "MAX_ROUNDS_EXCEEDED", "detail": "超轮次",
+                          "action": "ask_user", "phase": "discussion"})
+            funnel = discussion_summary(events)["rollback_funnel"]
+            self.assertEqual(funnel["to_intake"], 1)
+            self.assertEqual(funnel["ask_user"], 1)
+            self.assertEqual(funnel["degraded"], 0)
+        finally:
+            tmp.cleanup()
+
+    def test_evidence_packet_is_compact_and_cited(self):
+        events = [
+            {"seq": 1, "type": "discussion.issue",
+             "data": {"action": "summarize", "topic": "范围", "outcome": "agreed", "summary": "首版不做支付"}},
+            {"seq": 2, "type": "discussion.issue",
+             "data": {"action": "summarize", "topic": "排期", "outcome": "changes", "summary": "排期需重开"}},
+            {"seq": 3, "type": "discussion.issue",
+             "data": {"action": "summarize", "topic": "埋点", "outcome": "agreed", "summary": "保留最小埋点"}},
+            {"seq": 4, "type": "discussion.decision",
+             "data": {"question": "要不要做支付？", "answer": "首版不做"}},
+            {"seq": 5, "type": "discussion.defense",
+             "data": {"code": "MAX_ROUNDS_EXCEEDED", "topic": "排期", "detail": "讨论超轮次"}},
+            {"seq": 6, "type": "discussion.consensus",
+             "data": {"mode": "模型收敛", "spec_version": "abc123", "agreed_count": 2, "diverged_count": 1}},
+            {"seq": 7, "type": "discussion.speak",
+             "data": {"role": "商业分析", "points": [
+                 {"risk": {"content": "付费意愿未验证", "severity": "中", "need_human": True}}]}},
+        ]
+        packet = evidence_packet(events, max_items=1)
+        self.assertTrue(packet["truncated"])
+        self.assertTrue(packet["agreed"])
+        self.assertTrue(packet["diverged"])
+        self.assertIn("seq:", packet["agreed"][0]["ref"])
+        self.assertTrue(all(item["ref"].startswith("seq:") for item in packet["decisions"]))
+        self.assertLessEqual(len(packet["risks"]), 1)
+        self.assertIn("spec_version", packet["spec"])
+        self.assertEqual(packet["overflow"]["agreed"], 1)
+        small = evidence_packet([], max_items=1)
+        self.assertFalse(small["truncated"])
 
 
 if __name__ == "__main__":
