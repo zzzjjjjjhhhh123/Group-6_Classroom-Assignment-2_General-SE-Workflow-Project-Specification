@@ -152,6 +152,8 @@ class Task:
     acceptance_criteria: List[str] = field(default_factory=list)
     depends_on: List[str] = field(default_factory=list)   # 依赖的 task_id，必须指向已存在任务
     suggested_role: str = "backend"                        # 建议角色，取值限定 ROLES
+    files_allowed: List[str] = field(default_factory=list)   # 本任务允许写入的路径 glob；空=未声明（不强制）
+    files_forbidden: List[str] = field(default_factory=list)  # 优先于 files_allowed，命中即拒绝
     estimate_days: float = 1.0                             # 人日估算，约束范围 0.5–2（DecomposeConfig 收敛）
     priority: str = "P1"                                   # P0 / P1 / P2
     source_refs: List[SourceRef] = field(default_factory=list)  # 规格出处；为空则任务置 pending
@@ -171,6 +173,8 @@ class Task:
             "acceptance_criteria": list(self.acceptance_criteria),
             "depends_on": list(self.depends_on),
             "suggested_role": self.suggested_role,
+            "files_allowed": list(self.files_allowed),
+            "files_forbidden": list(self.files_forbidden),
             "role_label": ROLE_LABEL.get(self.suggested_role, self.suggested_role),
             "estimate_days": self.estimate_days,
             "priority": self.priority,

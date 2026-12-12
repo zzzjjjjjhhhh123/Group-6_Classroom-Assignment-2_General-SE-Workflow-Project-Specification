@@ -14,7 +14,7 @@ import json
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from config import DecomposeConfig, LLMConfig, OrchestrateConfig, load_llm_config
+from config import DecomposeConfig, LLMConfig, OrchestrateConfig, apply_profile, load_llm_config
 from observability import open_span
 from contracts import (
     DesignSpec,
@@ -210,6 +210,7 @@ class Pipeline:
             for err in structure_errors:
                 log.push("orchestrate", "warn", "契约校验：" + err)
         self.plan_seq += 1
+        ocfg = apply_profile(ocfg, tasks)  # S/M 档（ADR-007 S1）：小项目先压成单线程
         plan_stage = open_span(recorder, "orchestrate", "orchestrator", strategy=ocfg.strategy).begin()
         plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=1, config_fingerprint=_config_fingerprint(dcfg, ocfg))
         plan_stage.end(batches=len(plan.batches), critical_path_days=plan.stats.get("critical_path_days", 0), valid=plan.valid)
@@ -274,6 +275,7 @@ class Pipeline:
         # 人工改过的任务保留人工标记，避免被当成规则产物
         log.push("review", "info", f"人工审核完成，提交 {len(tasks)} 条任务，开始重新编排")
         self.plan_seq += 1
+        ocfg = apply_profile(ocfg, tasks)
         old_payload = payload.get("plan") if isinstance(payload.get("plan"), dict) else (self.last_plan.to_dict() if self.last_plan else None)
         rv = _next_version(old_payload)
         new_plan = orchestrate(tasks, spec, ocfg, self.plan_seq, version=rv, supersedes=_supersedes_of(old_payload), config_fingerprint=_config_fingerprint(DecomposeConfig(), ocfg))
@@ -338,6 +340,7 @@ class Pipeline:
             f"动态重排触发：{len(failed)} 条失败返工、{len(done_ids)} 条已完成（不再排期），其余任务按策略「{ocfg.strategy}」自动重新编排",
         )
         self.plan_seq += 1
+        ocfg = apply_profile(ocfg, tasks)
         old_raw = payload.get("plan")
         old_v = _next_version(old_raw if isinstance(old_raw, dict) else None)
         new_plan = orchestrate(
@@ -537,6 +540,8 @@ def _tasks_from_payload(items: List[Dict[str, Any]], spec: DesignSpec) -> List[T
                 acceptance_criteria=[str(c) for c in crit if str(c).strip()],
                 depends_on=[str(d) for d in (it.get("depends_on") or [])],
                 suggested_role=it.get("suggested_role") if it.get("suggested_role") in ("pm", "backend", "frontend", "qa", "devops", "design") else "backend",
+                files_allowed=[str(p).strip() for p in (it.get("files_allowed") or []) if str(p).strip()][:20],
+                files_forbidden=[str(p).strip() for p in (it.get("files_forbidden") or []) if str(p).strip()][:20],
                 estimate_days=max(0.5, min(2.0, float(it.get("estimate_days") or 1.0))),
                 priority=it.get("priority") if it.get("priority") in ("P0", "P1", "P2") else "P1",
                 source_refs=refs,

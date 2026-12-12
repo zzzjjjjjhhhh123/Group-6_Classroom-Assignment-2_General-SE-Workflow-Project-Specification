@@ -1004,6 +1004,8 @@ class SessionTest(unittest.TestCase):
                 (root / "app.py").write_text("print('verified')\n", encoding="utf-8")
                 state["files"]["app.py"] = ["T-01"]
                 state["status"] = "delivered"
+                # 签收门（ADR-007 S5）：course 档 delivered 之后要有人签收才允许写回
+                delivery.signoff(state, operator="测试签收")
 
             with patch.object(delivery, "advance", side_effect=approve):
                 (root / "app.py").write_text("manual edit", encoding="utf-8")

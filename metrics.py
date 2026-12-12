@@ -198,6 +198,60 @@ def _group_calls(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(grouped.values(), key=lambda x: x["total_ms"], reverse=True)
 
 
+def _median(values: List[int]) -> Optional[float]:
+    if not values:
+        return None
+    items = sorted(values)
+    middle = len(items) // 2
+    if len(items) % 2:
+        return float(items[middle])
+    return (items[middle - 1] + items[middle]) / 2
+
+
+def flow_summary(state: Dict[str, Any]) -> Dict[str, Any]:
+    """流程二会话级可预测性指标（ADR-007 D8）：只读 state，算不出来的给 None。
+
+    与 `summarize` 的区别：那个是事后按 run 事件流复盘，这个是在会话进行中
+    回答"这次交付稳不稳"，供 `_session_view` 直接挂给前端。
+    """
+    state = state or {}
+    tasks = state.get("tasks") or []
+    changes = state.get("changes") or {}
+    checks = state.get("checks") or {}
+    issues = state.get("issues") or []
+    cycle = int(_num(state.get("cycle"), 1)) or 1
+    context_stats = state.get("context_stats") or {}
+
+    executable = {"unit_test", "project_command"}
+    with_checks = [items for items in checks.values() if items]
+    exec_covered = [items for items in with_checks
+                    if any(str(check.get("method")) in executable for check in items)]
+    impacts = state.get("impact_scope") or []
+    last_impact = impacts[-1] if impacts else {}
+
+    return {
+        "task_count": len(tasks),
+        "done_count": len(state.get("done") or []),
+        "cycle": cycle,
+        "repair_rounds": max(0, cycle - 1),
+        "first_pass": cycle == 1 and not issues,
+        # 返工影响域（ADR-007 S4）：direct=只重跑一层下游，global=连续无进展退回全量
+        "repair_scope": last_impact.get("mode"),
+        "repair_scope_tasks": len(last_impact.get("tasks") or []) if last_impact else None,
+        "scope_violations": len(state.get("scope_violations") or []),
+        "test_tampered": sum(1 for issue in issues if issue.get("reason") == "test_tampered"),
+        "ungrounded_issues": sum(1 for issue in issues if issue.get("ungrounded")),
+        "files_per_task_median": _median([len((value or {}).get("files") or []) for value in changes.values()]),
+        "criterion_with_exec_check_rate": (round(len(exec_covered) / len(with_checks), 3)
+                                           if with_checks else None),
+        "criterion_total": len(checks),
+        "context_chars_max": context_stats.get("max_after"),
+        "context_chars_before_max": context_stats.get("max_before"),
+        "context_truncated_calls": context_stats.get("truncated", 0),
+        "context_budget": context_stats.get("budget"),
+    }
+
+
 def _span_ms(start: str, end: str) -> int:
     if not start or not end:
         return 0

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import fnmatch
 import hashlib
 import json
 import os
@@ -34,10 +35,36 @@ REVIEW_EVIDENCE_BATCH = 24
 ACCEPTANCE_REPAIR_BATCH = 8
 # 连续 N 轮审查：工作区摘要未变且问题指纹集合相同，即判定返工无实质进展，转 waiting 交人裁决。
 REVIEW_STALL_LIMIT = 2
+# 契约拒写熔断（F-1）：同一任务在单次调用内连续被契约拒绝 N 次，说明"任务目标"与"允许文件"互斥，
+# 继续重试只会把工具预算烧在同一个拒绝上，因此直接终断本轮，交给返工编排重排或交人裁定。
+SCOPE_BLOCK_LIMIT = 2
+# 未授权跑命令的熔断（F-3）：没勾"允许运行项目命令和测试"时，Worker 会反复试 command，
+# 表现和越界写入一样是空转。连续 N 次就直接转成"请求授权"，而不是耗光预算。
+AUTHORIZATION_BLOCK_LIMIT = 2
+# 返工总轮次上限（F-4）：人工答复会把 repair_until 重置为 cycle+2，等于允许无限续期。
+# 这里给一个与"人类回答次数"无关的硬上限，避免 10 轮 8 轮地空转。
+MAX_REPAIR_CYCLE = 6
+# 阻断级问题（F-5）：这些必须修完才能交付；提示级问题才允许"带已知问题交付"由人放行。
+BLOCKING_REASONS = {"scope_dead_end", "authorization_dead_end", "invalid_acceptance_check",
+                    "test_tampered", "spec_drift", "conflict", "payment_required"}
 # 人工接管任务时登记的证据方法：文件必须真实存在，语义由接管人负责，复盘可区分人与模型。
 HUMAN_CHECK_METHOD = "human_confirmed"
+# 交付档位（ADR-007 S5）：demo=跑通即可、跳过签收；course=必须人工签收才写回与允许打包。
+# 不再设 serious：它此前与 course 行为完全相同，只是标签不同，留着会让"更严格"变成假承诺。
+GATE_PROFILES = ("demo", "course")
 MAX_TAKEOVER_FILES = 200
 PAUSE_REASON_DEFAULT = "用户暂停"
+# 单任务产出预算（ADR-007 D3）：把"AI 能写多大"变成可判定的上限，而不是提示词里的请求。
+MAX_TASK_FILES = 12
+MAX_TASK_LOC = 800
+# 测试基线（ADR-007 D5）：首次审查时冻结 tests/ 的内容，之后只允许新增，不允许修改或删除。
+TESTS_PREFIX = "tests/"
+# 上下文预算（ADR-007 S2）：单次注入字符上限，超限按层级丢弃。
+MAX_CONTEXT_CHARS = 24000
+# 首轮注入的规格节选上限；全文仍可用 read_spec 分页读取。
+MAX_SPEC_INJECT = 12000
+# 写入范围强制开关：默认开启；置 0 可在排障时退回到"只警告不拒绝"。
+STRICT_SCOPE = (os.environ.get("SE_WORKFLOW_STRICT_SCOPE") or "1").strip().lower() not in ("0", "false", "no")
 TOOL_ACTIONS = {"list", "read", "read_many", "read_spec", "write", "shell", "command", "criterion", "criteria", "finish", "blocked"}
 READ_ACTIONS = ("list", "read", "read_many", "read_spec")
 
@@ -50,10 +77,29 @@ class InvalidAcceptanceCheck(ValueError):
     pass
 
 
+class ScopeDeadEnd(ToolCallLimit):
+    """契约与任务目标互斥（F-1）：连续被拒写后终断，不再续跑第二次。
+
+    继承 ToolCallLimit 是为了复用"失败即进返工"的既有链路，但调用方必须区别对待：
+    续跑只会重复同一批拒绝，等于继续烧预算。
+    """
+
+
+class AuthorizationDeadEnd(ToolCallLimit):
+    """未授权跑命令导致的空转（F-3）：连续被拒后终断，转成"请求授权"。
+
+    和 ScopeDeadEnd 一样不能续跑：没授权的情况下续跑只是再被拒一次。
+    """
+
+
 class WorkerFailure(ValueError):
     def __init__(self, error, transcript):
         super().__init__(str(error))
         self.reason = "tool_limit" if isinstance(error, ToolCallLimit) else "execution_error"
+        if isinstance(error, ScopeDeadEnd):
+            self.reason = "scope_dead_end"
+        elif isinstance(error, AuthorizationDeadEnd):
+            self.reason = "authorization_dead_end"
         if isinstance(error, LLMPaymentRequired):
             self.reason = "payment_required"
         elif isinstance(error, LLMTimeout):
@@ -96,7 +142,7 @@ def add_product_verification(result, pipeline, cfg, web_product):
     return planned
 
 
-def start(spec_text, result, allow_tests=False, require_product_checks=False, web_product=False):
+def start(spec_text, result, allow_tests=False, require_product_checks=False, web_product=False, gate_profile=None):
     spec = result["spec"]
     tasks = copy.deepcopy(result["tasks"])
     criteria = []
@@ -114,6 +160,9 @@ def start(spec_text, result, allow_tests=False, require_product_checks=False, we
             "product_verification_id": result.get("product_verification_id"),
             "review_digest": "", "review_keys": [], "stall_rounds": 0,
             "paused": False, "pause_reason": "", "paused_at": "", "paused_batch": None,
+            # 档位（ADR-007 S5）：demo 不要求签收，course 必须人工签收才放行写回与打包
+            "gate_profile": gate_profile if gate_profile in GATE_PROFILES else "course",
+            "signoff": None, "impact_scope": [],
             "takeovers": {}, "interactions": []}
 
 
@@ -123,10 +172,16 @@ def _criterion(identifier, tid, text, source, refs):
 
 
 def _context(state, task=None):
+    """按层级组织注入上下文（ADR-007 S2）：产品层 → 需求层 → 任务层 → 证据层。
+
+    不再注入整份 `specification`（最大字符来源）；规格原文走 read_spec 分页按需读取，
+    首轮另由 _run_worker 注入不超过 MAX_SPEC_INJECT 的节选。
+    """
     spec = state["spec"]
     result = {"spec_version": state["spec_version"], "product": spec["product"], "goal": spec["goal"],
-              "constraints": spec["constraints"], "specification": spec, "issues": state["issues"],
-              "user_answer": state["answer"], "workspace_files": sorted(state["files"])[:500]}
+              "constraints": spec["constraints"], "acceptance": (spec.get("acceptance") or [])[:20],
+              "issues": (state.get("issues") or [])[:10],
+              "user_answer": state["answer"], "workspace_files": sorted(state["files"])[:200]}
     if task:
         refs = {ref["req_id"] for ref in task.get("source_refs", [])}
         result.update(task=task, requirements=[r for r in spec["requirements"] if r["req_id"] in refs],
@@ -136,6 +191,88 @@ def _context(state, task=None):
     else:
         result.update(requirements=spec["requirements"], criteria=state["criteria"])
     return result
+
+
+def _context_chars(context):
+    return len(json.dumps(context, ensure_ascii=False))
+
+
+def _fit_context(state, context):
+    """上下文预算（ADR-007 S2）：超过 MAX_CONTEXT_CHARS 就按层级丢弃，并留痕。
+
+    丢弃顺序固定为 工作区文件清单 → 问题明细 → 需求正文截断，
+    保证"产品/目标/约束/版本"这类判定依据永远最后被牺牲。
+    统计写进 state["context_stats"]，由批次结束时统一发 context.budget 事件。
+    """
+    before = _context_chars(context)
+    steps = []
+    if before > MAX_CONTEXT_CHARS and context.get("workspace_files"):
+        context["workspace_files"] = context["workspace_files"][:50]
+        steps.append("workspace_files:50")
+    if _context_chars(context) > MAX_CONTEXT_CHARS and context.get("workspace_files"):
+        context["workspace_files"] = []
+        steps.append("workspace_files:0")
+    if _context_chars(context) > MAX_CONTEXT_CHARS and context.get("issues"):
+        context["issues"] = [{key: value for key, value in issue.items() if key != "actions"}
+                             for issue in context["issues"][-5:]]
+        steps.append("issues:5")
+    if _context_chars(context) > MAX_CONTEXT_CHARS and context.get("requirements"):
+        context["requirements"] = [{**req, "text": str(req.get("text") or "")[:200]}
+                                   for req in context["requirements"]]
+        steps.append("requirements:200")
+    for keep in (60, 20):
+        if _context_chars(context) > MAX_CONTEXT_CHARS and isinstance(context.get("requirements"), list) \
+                and len(context["requirements"]) > keep:
+            context["requirements"] = context["requirements"][:keep]
+            steps.append(f"requirements:{keep}")
+    after = _context_chars(context)
+    stats = state.setdefault("context_stats", {"calls": 0, "max_before": 0, "max_after": 0, "truncated": 0,
+                                               "steps": [], "budget": MAX_CONTEXT_CHARS})
+    stats["calls"] += 1
+    stats["max_before"] = max(stats["max_before"], before)
+    stats["max_after"] = max(stats["max_after"], after)
+    if steps:
+        stats["truncated"] += 1
+        for step in steps:
+            if step not in stats["steps"]:
+                stats["steps"].append(step)
+    return context
+
+
+def _direct_downstream(tids, tasks):
+    """只取一层下游：直接依赖这些任务的任务（ADR-007 S4 的影响域算法）。"""
+    wanted = set(tids)
+    return {task["task_id"] for task in tasks if wanted.intersection(task.get("depends_on") or [])}
+
+
+def diff_view(state, limit=12, warnings=None):
+    """L2 汇总层（ADR-007 S3）：只把需要人决策/异常的行捞出来，其余折叠。
+
+    解决的问题是"报告洪水"——状态里几百条证据不适合直接铺给用户看。
+    返回 total（全部异常条数）/ rows（前 limit 条）/ hidden（被折叠的条数）。
+    warnings：外部算出的质量告警（如"可执行验收占比过低"），排在最前面。
+    """
+    rows = [{"kind": "warning", "task": "", "text": str(text)[:120]} for text in (warnings or [])]
+    if question := str(state.get("question") or "").strip():
+        rows.append({"kind": "decision", "task": "", "text": question[:120]})
+    for issue in state.get("issues") or []:
+        owners = issue.get("task_ids") or []
+        rows.append({"kind": "issue", "task": owners[0] if owners else "",
+                     "text": str(issue.get("message") or "")[:120]})
+    for criterion in state.get("criteria") or []:
+        # 执行阶段"还没跑到"不等于"没通过"，只有进入审查/返工/等待才算异常。
+        if state.get("history") or state.get("status") in {"review", "repair", "acceptance", "waiting", "delivered"}:
+            if not criterion.get("verified"):
+                rows.append({"kind": "unverified", "task": criterion.get("task_id") or "",
+                             "text": str(criterion.get("text") or "")[:120]})
+    deduped, seen = [], set()
+    for row in rows:
+        key = (row["kind"], row["task"], row["text"])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(row)
+    return {"total": len(deduped), "rows": deduped[:limit], "hidden": max(0, len(deduped) - limit)}
 
 
 def _path(root, value):
@@ -175,6 +312,9 @@ def _worker(state, task, root, client, number):
     try:
         try:
             return _run_worker(state, task, root, client, number, transcript, files, checks, TOOL_CALL_LIMIT)
+        except (ScopeDeadEnd, AuthorizationDeadEnd):
+            # 契约死局 / 未授权跑命令都不续跑：续跑只会把剩下的次数继续撞在同一批拒绝上（F-1、F-3）。
+            raise
         except ToolCallLimit:
             if not files:
                 raise
@@ -343,13 +483,35 @@ def _run_worker(state, task, root, client, number, transcript, files, added, bud
         )
         if tid != state["product_verification_id"]:
             verification += "本任务实现和测试分配给你的功能。引用项目命令前，清单必须已有该命令。"
+        else:
+            # 验证质量要求（ADR-007 S5）：冒烟必须打主路径，不能只测"能启动"
+            verification += (
+                "本任务的 smoke 命令必须覆盖主业务路径（例如 录入 → 查询 → 汇总），"
+                "至少断言两处真实数据变化或接口返回，不得只做“能启动/页面能打开”的浅检查；"
+                "再补一条反向用例（非法输入或越权操作必须被拒绝）。"
+            )
     else:
         verification = '测试任务提交 tests/test_*.py 标准库 unittest 用例。行为验收用 unit_test，expected 为完整测试 ID。'
     tools = _tools_context(state)
     continued = bool(transcript)
     check_error = next((entry["check_error"] for entry in reversed(transcript) if "check_error" in entry), "")
     context = _context(state, task)
-    full_spec = context.pop("specification")
+    first_turn_spec = state["spec_text"][:MAX_SPEC_INJECT]
+    scope_blocks = 0
+    command_blocks = 0
+
+    def _gate_command():
+        """未授权跑命令的闸门（F-3）：连续被拒即熔断，避免把预算耗在同一个"未授权"上。"""
+        nonlocal command_blocks
+        if state["allow_tests"]:
+            return None
+        command_blocks += 1
+        if command_blocks >= AUTHORIZATION_BLOCK_LIMIT:
+            raise AuthorizationDeadEnd(
+                f"{tid} 连续 {command_blocks} 次要求运行项目命令，但本会话没有勾选"
+                "“允许运行项目命令和测试”。请授权后继续，或把该任务改成只写代码与自检。")
+        return {"ok": False, "detail": "用户尚未授权运行项目命令"}
+
     for index in range(budget):
         final_turn = index == budget - 1
         repeated_reads = _read_streak(transcript)
@@ -373,14 +535,14 @@ def _run_worker(state, task, root, client, number, transcript, files, added, bud
                      'write 添加或覆盖一个文本文件，先读取相关文件。只添加实际可验证的检查，优先批量登记。'
                      '不能复用任务写入的文字充当行为证据。至少写入一个文件，项目入口采用规格适用的技术栈。'
                      'command 只使用 allowed_project_commands 中的程序。HTTP 检查可使用 Python urllib.request。'
-                     '首轮提供完整设计规格，后续保留本任务的要求，其他规格条目可随时用 read_spec 查询。'
+                     '首轮提供设计规格节选（超长部分用 read_spec 分页读取），后续保留本任务的要求，其他规格条目可随时用 read_spec 查询。'
                      '已知需要多个文件时使用 read_many。workspace_files 已列出工作区文件；除非缺少所需路径，否则跳过 list。'
                      '写入工具已确认暂存，无需重读确认。'
                      '若 previous_check_error 非空，暂存文件和已登记检查仍有效，请纠正并重新提交整组被拒绝的检查。'
                      '必须覆盖你负责的计划验收条件，并为实际支持的规格验收条件注册检查。'
                      '行为测试用 unit_test，path 是测试文件，expected 必须是 unittest discover 报告的完整方法 ID，'
                      '例如 tests/test_home.py 和 test_home.HomeTest.test_status。' + verification + guidance,
-                     {**context, **({"specification": full_spec} if not transcript else {}),
+                     {**_fit_context(state, {**context, **({"specification": first_turn_spec} if not transcript else {})}),
                       "suggested_path": main, "tool_history": _worker_history(transcript),
                       "actions_used": len(transcript), "actions_remaining": budget - index,
                       "continuing_draft": continued, "submission_only": final_turn,
@@ -443,8 +605,8 @@ def _run_worker(state, task, root, client, number, transcript, files, added, bud
                 rel, _, content = _worker_file(state, root, files, value)
                 answer[rel] = content if content is not None else "文件不存在"
         elif name == "command":
-            answer = (product_checks.run_worker_command(root, files, action.get("argv")) if state["allow_tests"]
-                      else {"ok": False, "detail": "用户尚未授权运行项目命令"})
+            denied = _gate_command()
+            answer = denied if denied else product_checks.run_worker_command(root, files, action.get("argv"))
         elif name == "read_spec":
             req_id = action.get("requirement_id")
             offset = action.get("offset", 0)
@@ -460,16 +622,35 @@ def _run_worker(state, task, root, client, number, transcript, files, added, bud
                 if rel == state.get("spec_relative"):
                     raise ValueError("本次交付使用的设计规格由工作流保存")
                 value = action.get("content")
-                if not isinstance(value, str) or len(value.encode()) > MAX_FILE_BYTES or len(files) >= 12 and rel not in files:
-                    raise ValueError("文件内容无效或超出任务写入额度")
-                files[rel] = value
-                answer = "已暂存"
+                if not isinstance(value, str) or len(value.encode()) > MAX_FILE_BYTES:
+                    raise ValueError("文件内容无效")
+                allowed, forbidden = _task_scope(task, state)
+                budget_error = _write_budget_error(files, rel, value)
+                if STRICT_SCOPE and not _in_scope(rel, allowed, forbidden):
+                    # 越界写入不是"提示一下"：文件不落盘，并计入 scope_violations 供度量（ADR-007 D4）。
+                    violations = state.setdefault("scope_violations", [])
+                    violations.append({"task_id": tid, "path": rel, "cycle": state.get("cycle", 1)})
+                    del violations[:-50]
+                    scope_blocks += 1
+                    if scope_blocks >= SCOPE_BLOCK_LIMIT:
+                        # 契约与目标互斥（F-1）：把"再试一次"换成"交出去重排/裁定"，止损在 2 次以内。
+                        raise ScopeDeadEnd(
+                            f"{tid} 连续 {scope_blocks} 次写入被任务契约拒绝（最近一次 {rel}，"
+                            f"允许范围 {'、'.join(allowed[:3]) or '未声明'}）。本任务目标与允许文件互斥，"
+                            "请裁定是否放开写入路径，或调整该任务的契约后重排。")
+                    answer = (f"拒绝写入 {rel}：不在本任务允许范围内（{'、'.join(allowed[:3])}）。"
+                              "只写本任务需要的文件；确需越界请用 blocked 说明原因。")
+                elif budget_error:
+                    answer = f"拒绝写入 {rel}：{budget_error}"
+                else:
+                    files[rel] = value
+                    answer = "已暂存"
             else:
                 if content is None:
                     answer = "文件不存在"
                 elif isinstance(action.get("command"), list):
-                    answer = (product_checks.run_worker_command(root, files, action.get("command")) if state["allow_tests"]
-                              else {"ok": False, "detail": "用户尚未授权运行项目命令"})
+                    denied = _gate_command()
+                    answer = denied if denied else product_checks.run_worker_command(root, files, action.get("command"))
                 else:
                     answer = _shell(action.get("command"), content or "", path.suffix.lower())
         else:
@@ -501,6 +682,176 @@ def _issue_fingerprint(issue):
     """跨轮去重指纹：任务集合 + 位置 + 验收条件 + 归一化后的问题描述。"""
     return (tuple(sorted(issue.get("task_ids") or [])), issue.get("path", ""),
             issue.get("criterion", ""), _normalize_message(issue.get("message", "")))
+
+
+def assert_spec_frozen(state):
+    """规格一经发起交付即冻结：目标被改动必须重新走流程一，不能半路换靶子（ADR-007 D1）。"""
+    text = state.get("spec_text")
+    recorded = state.get("spec_version")
+    if text is None or not recorded:
+        return
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != recorded:
+        raise ValueError("设计规格在交付过程中被修改，请重新发起交付")
+
+
+def _task_scope(task, state=None):
+    """本任务允许写入的 glob 范围；未声明时返回空列表，表示"未建契约"。
+
+    未声明不强制（缺口由 batch.start 的 scope_missing 暴露），因为规则分解与
+    历史会话没有 files_allowed；模型分解路径由 PM 提示词强制产出该字段。
+    人工裁定批准的新增路径（contract_grants）会并入 allowed：否则"同意新增某文件"
+    只是一句记录在 user_decisions 里的文字，Worker 照样被拒（F-1）。
+    """
+    allowed = [str(p).strip() for p in (task.get("files_allowed") or []) if str(p).strip()]
+    forbidden = [str(p).strip() for p in (task.get("files_forbidden") or []) if str(p).strip()]
+    if state:
+        granted = state.get("contract_grants", {}).get(task.get("task_id"), [])
+        allowed += [str(p).strip() for p in granted if str(p).strip() and str(p).strip() not in allowed]
+    return allowed, forbidden
+
+
+def _scope_narrow(task):
+    """契约过窄（F-1）：allowed 全是精确文件、一个通配都没有。
+
+    这种契约把任务锁死在"只能改这几个确切文件"上：一旦审查要求新增一个文件，
+    任务就无解。写测试类任务尤其容易踩，所以单独作为指标暴露给编排者。
+    """
+    allowed, _ = _task_scope(task)
+    if not allowed or any(any(ch in path for ch in "*?[") for path in allowed):
+        return False
+    title = str(task.get("title") or task.get("name") or "")
+    return all(path.startswith(TESTS_PREFIX) for path in allowed) or "测试" in title
+
+
+GRANT_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.(?:py|js|ts|tsx|jsx|json|md|txt|html|css|yml|yaml|ini|cfg|sql|java|go|rs)")
+
+
+def _contract_grants(answer):
+    """从人工答复里抽取"被批准写入"的路径（F-1）。
+
+    只有答复里出现授权语义（允许/批准/新增/放开/授权/可以写）时才认路径，
+    避免把"不要改 tests/x.py"这种否定句误当成放行。
+    """
+    text = str(answer or "")
+    if not text or not any(word in text for word in ("允许", "批准", "新增", "放开", "授权", "可以写")):
+        return []
+    seen, paths = set(), []
+    for raw in GRANT_PATH_RE.findall(text):
+        rel = raw.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        rel = rel.lstrip("/")
+        if rel and rel not in seen:
+            seen.add(rel)
+            paths.append(rel)
+    return paths[:MAX_TASK_FILES]
+
+
+def _norm_rel(raw):
+    rel = str(raw or "").strip().replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel.strip().lstrip("/")
+
+
+def grant_paths(state, paths):
+    """把人工显式授权的路径并入"被点任务"的契约（F-1 的正门）。
+
+    优先于自然语言解析：前端输入框直接给路径，不依赖"允许/批准"这类措辞是否写得对。
+    目标是当前 issue 指向的任务；没有 issue 时落到全部任务。
+    """
+    clean = []
+    for raw in paths or []:
+        rel = _norm_rel(raw)
+        if rel and rel not in clean:
+            clean.append(rel)
+    if not clean:
+        return []
+    targets = sorted({tid for issue in state.get("issues", []) for tid in issue.get("task_ids", [])})
+    if not targets:
+        targets = sorted(task["task_id"] for task in state.get("tasks", []) if task.get("task_id"))
+    table = state.setdefault("contract_grants", {})
+    for tid in targets:
+        bucket = table.setdefault(tid, [])
+        for path in clean:
+            if path not in bucket:
+                bucket.append(path)
+    _interaction(state, "contract_grant", tasks=targets, paths=clean)
+    return clean
+
+
+def _in_scope(rel, allowed, forbidden):
+    """glob 范围判定：forbidden 优先；allowed 为空视为未约束。"""
+    def hit(patterns):
+        return any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns)
+
+    if hit(forbidden):
+        return False
+    return not allowed or hit(allowed)
+
+
+def _write_budget_error(files, rel, content):
+    """写入预算校验：单任务文件数与累计行数（ADR-007 D3）。返回错误文案，空串表示通过。"""
+    if rel not in files and len(files) >= MAX_TASK_FILES:
+        return f"本任务最多写入 {MAX_TASK_FILES} 个文件，请拆分为多个任务"
+    others = sum(text.count("\n") + 1 for name, text in files.items() if name != rel)
+    if others + content.count("\n") + 1 > MAX_TASK_LOC:
+        return f"本任务产出累计超过 {MAX_TASK_LOC} 行，请拆分为多个任务"
+    return ""
+
+
+def _tests_baseline(state, root):
+    """冻结 tests/ 基线：首次调用写入，之后只允许新增文件（ADR-007 D5）。
+
+    返回 (当前基线, 被修改或删除的路径列表)。删除也算篡改：文件从 state["files"] 消失后
+    比对结果必然是 <deleted>。
+    """
+    current = {}
+    for name in sorted(state.get("files") or {}):
+        if not str(name).startswith(TESTS_PREFIX):
+            continue
+        try:
+            current[name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        except OSError:
+            current[name] = "<missing>"
+    baseline = state.get("tests_baseline")
+    if baseline is None:
+        state["tests_baseline"] = current
+        return current, []
+    tampered = [name for name, digest in baseline.items() if current.get(name, "<deleted>") != digest]
+    return baseline, tampered
+
+
+def _review_finding(finding, default_path):
+    """把一条审查意见规范成 (message, path, line, repro)，兼容旧版纯字符串输出。"""
+    if isinstance(finding, str):
+        return finding.strip(), default_path, 0, ""
+    if not isinstance(finding, dict):
+        return "", default_path, 0, ""
+    message = str(finding.get("message") or finding.get("text") or "").strip()
+    path = str(finding.get("path") or default_path or "").strip()
+    try:
+        line = max(0, int(finding.get("line") or 0))
+    except (TypeError, ValueError):
+        line = 0
+    return message, path, line, str(finding.get("repro") or "").strip()
+
+
+def _admissible_findings(findings, default_path):
+    """只采信带复现依据的意见；无 repro 的一律丢弃并留痕（ADR-007 D6）。
+
+    丢弃是反幻觉措施：无路径、无命令、无测试编号的"我觉得有问题"不允许触发返工。
+    """
+    admitted, dropped = [], []
+    for finding in findings:
+        message, path, line, repro = _review_finding(finding, default_path)
+        if not message:
+            continue
+        if not repro:
+            dropped.append(message[:200])
+            continue
+        admitted.append((message, path, line, repro))
+    return admitted, dropped
 
 
 def _workspace_digest(root, state):
@@ -626,6 +977,13 @@ def _verify_check(root, check, tests, commands=()):
 
 def _local_review(state, root):
     issues, evidence = [], []
+    _, tampered = _tests_baseline(state, root)
+    if tampered:
+        # 测试是验收的锚，锚被改过之后所有"通过"都不再可信（ADR-007 D5）。
+        owners = {tid for name in tampered for tid in state["files"].get(name, [])}
+        issues.append({**_issue("测试文件在交付过程中被修改或删除：" + "、".join(sorted(tampered)[:5]),
+                               owners, ""),
+                       "reason": "test_tampered"})
     covered = {ref["req_id"] for task in state["tasks"] if task["task_id"] in state["done"]
                for ref in task.get("source_refs", [])}
     for req in state["spec"]["requirements"]:
@@ -667,6 +1025,14 @@ def _local_review(state, root):
         criterion["method"] = "、".join(sorted({check["method"] for check in checks})) or "缺少验证"
         criterion["mapped_task_ids"] = sorted({check["task_id"] for check in checks})
         criterion["verified"] = bool(checks)
+        tampered_checks = [check for check in checks if str(check.get("path") or "") in tampered]
+        if tampered_checks:
+            criterion["verified"] = False
+            criterion["method"] = "测试已被修改"
+            evidence.append({"kind": "acceptance", "criterion": key, "path": tampered_checks[0]["path"],
+                             "method": "test_tampered", "expected": "", "ok": False,
+                             "detail": "该条件依赖的测试文件在交付过程中被修改，验收结论不可采信"})
+            continue
         if not checks:
             issues.append({**_issue("缺少可运行的逐项验收证据",
                                     [criterion["task_id"]] if criterion["task_id"] else [], criterion=key),
@@ -967,7 +1333,7 @@ def _review_context(state, checkpoint, item, root):
                      "网页项目需验证真实浏览器操作。" + evidence_guidance)
 
 
-def _review(state, root, client):
+def _review(state, root, client, recorder=None):
     checkpoint = state.get("review_checkpoint")
     if (not checkpoint or checkpoint["cycle"] != state["cycle"]
             or checkpoint["plan_version"] != state["plan"]["version"]):
@@ -1003,16 +1369,19 @@ def _review(state, root, client):
                     client, "独立代码审查 Agent",
                     instruction + '仅在以下情况列问题：违反规格明确要求或验收条件；已登记的检查/测试/命令实际失败；交付物缺失或不可运行。'
                     '代码风格、命名、未用导入、加固建议、规格未禁止的存储或精度选择、测试覆盖建议、规格未提及的边界用例、文档措辞差异都不算问题。'
-                    '每条一句，给出具体位置或原因。返回 {"issues":["问题"],"approved":true}；没有上述实质问题就批准。', context)
+                    '返回 {"issues":[{"message":"问题","path":"文件路径","line":行号,"repro":"复现依据"}],"approved":true}。'
+                    '每条问题必须给 repro：可复现的位置（文件+行号）、失败命令或测试编号；没有 repro 的意见会被直接丢弃，不要凭印象提意见。'
+                    '没有上述实质问题就把 issues 留空并批准。', context)
             except ValueError as exc:
                 raise IncompleteModelOutput(str(exc)) from exc
             findings = reviewed.get("issues")
-            if not isinstance(findings, list) or not all(isinstance(text, str) and text.strip() for text in findings):
+            if not isinstance(findings, list) or not all(isinstance(text, (str, dict)) for text in findings):
                 raise IncompleteModelOutput("审查 Agent 未返回有效问题列表")
-            if not findings and reviewed.get("approved") is not True:
-                if reviewed.get("approved") is not False:
-                    raise IncompleteModelOutput("审查 Agent 未返回有效的批准状态")
-                findings = ["审查 Agent 未批准此项交付"]
+            if not findings and not isinstance(reviewed.get("approved"), bool):
+                raise IncompleteModelOutput("审查 Agent 未返回有效的批准状态")
+            if not findings and reviewed.get("approved") is False:
+                findings = [{"message": "审查 Agent 未批准此项交付",
+                             "path": item.get("path", ""), "repro": "review.approved=false"}]
         except IncompleteModelOutput:
             start, end = item["start"], item["end"]
             min_span = 500 if "path" in item else 1
@@ -1022,13 +1391,30 @@ def _review(state, root, client):
             pending[:1] = [{**item, "end": middle}, {**item, "start": middle}]
             return None
         name = item.get("path", "")
+        admitted, dropped = _admissible_findings(findings, name)
+        if dropped and reviewed.get("approved") is not True:
+            # 明确的"不批准"是决策信号，不能因为缺复现依据就静默放行；
+            # 这类意见保留并标记 ungrounded，用于返工与统计，而不是当成噪音丢掉。
+            admitted.extend((text, name, 0, "") for text in dropped)
+            dropped = []
         known = {_issue_fingerprint(issue) for issue in issues}
-        for finding in findings:
-            issue = _issue(finding, state["files"].get(name, []), name)
+        for message, path, line, repro in admitted:
+            where = path or name
+            text = message if not line else f"{message}（第 {line} 行）"
+            issue = _issue(text, state["files"].get(where, []), where)
             fingerprint = _issue_fingerprint(issue)
             if fingerprint not in known:
                 known.add(fingerprint)
+                if repro:
+                    issue["repro"] = repro
+                else:
+                    issue["ungrounded"] = True
                 issues.append(issue)
+        if dropped:
+            # 无复现依据的意见不进入返工，只留痕：这是"审查不能靠印象"的可观测证据（ADR-007 D6）。
+            _emit(recorder, "review.dropped", stage="review", actor="review-agent",
+                  data={"cycle": state["cycle"], "count": len(dropped), "path": name,
+                        "approved": reviewed.get("approved"), "samples": dropped[:3]})
         pending.pop(0)
         checkpoint["completed"] += 1
         if pending:
@@ -1182,6 +1568,14 @@ def _split_repair_tasks(tasks, splits, eligible):
 
 
 def _repair(state, pipeline, cfg, client, recorder):
+    if state["cycle"] >= MAX_REPAIR_CYCLE:
+        # F-4：人工答复会把 repair_until 重置成 cycle+2，等于无限续期。这里给一个与答复次数无关的硬上限。
+        state.update(status="waiting", repair_cap_reached=True,
+                     question=(f"已达返工总轮次上限（{MAX_REPAIR_CYCLE} 轮，不随人工答复重置）。"
+                               "可以带已知问题交付（仅提示级问题），或修改任务契约 / 规格后重新开始一轮。"))
+        _emit(recorder, "repair.cap", stage="repair", actor="orchestrator",
+              data={"cycle": state["cycle"], "limit": MAX_REPAIR_CYCLE})
+        return
     if not client:
         state.update(status="waiting", question="请启用模型继续审查和修复。")
         return
@@ -1208,8 +1602,9 @@ def _repair(state, pipeline, cfg, client, recorder):
                  '若有 previous_plan_error，请纠正其中指出的问题，再返回完整计划。'
                  '若无合理拆法，请给出 question。仅安排 allowed_project_commands 列出的程序，'
                  '未授权时只安排语法检查和编写测试，HTTP 验证可用 Python urllib.request。',
-                 {**_context(state), "tasks": state["tasks"], "done_task_ids": state["done"],
-                  "required_split_task_ids": sorted(exhausted), "previous_plan_error": error, **_tools_context(state)})
+                 {**_fit_context(state, {**_context(state), "tasks": state["tasks"], "done_task_ids": state["done"],
+                                            "required_split_task_ids": sorted(exhausted),
+                                            "previous_plan_error": error, **_tools_context(state)})})
             _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted, only_tool_limits)
             return
         except (ValueError, IncompleteModelOutput) as exc:
@@ -1277,11 +1672,20 @@ def _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted
         missing = "、".join(sorted(exhausted - splits.keys()))
         raise ValueError(f"编排器未能为 {missing} 生成独立子任务")
     impacted = direct | {tid for ids in splits.values() for tid in ids}
-    while True:
-        downstream = {task["task_id"] for task in tasks.values() if impacted.intersection(task["depends_on"])}
-        if downstream <= impacted:
-            break
-        impacted.update(downstream)
+    # 影响域回退（ADR-007 S4）：默认只带一层下游，连续两轮无进展才退回全量传递闭包。
+    # 全量闭包的代价是"一处小错，整个项目重跑"，既烧额度又掩盖真实影响面。
+    if state.get("stall_rounds", 0) >= REVIEW_STALL_LIMIT:
+        while True:
+            downstream = {task["task_id"] for task in tasks.values() if impacted.intersection(task["depends_on"])}
+            if downstream <= impacted:
+                break
+            impacted.update(downstream)
+        scope_mode = "global"
+    else:
+        impacted |= _direct_downstream(impacted, tasks.values())
+        scope_mode = "direct"
+    state.setdefault("impact_scope", []).append(
+        {"cycle": state["cycle"], "mode": scope_mode, "tasks": sorted(impacted)})
     done = sorted(set(state["done"]) - impacted)
     if state["plan"].get("blocked"):
         replanned = pipeline.reorchestrate({**state, "tasks": list(tasks.values())}, cfg)
@@ -1311,6 +1715,7 @@ def _apply_repair(state, pipeline, cfg, recorder, result, issue_tasks, exhausted
                  done=done, batch=0, cycle=state["cycle"] + 1)
     _emit(recorder, "repair.plan", stage="repair", actor="orchestrator",
           data={"cycle": state["cycle"], "tasks": sorted(direct), "splits": splits,
+                "scope": scope_mode, "impacted": sorted(impacted),
                 "batches": len(replanned["plan"].get("batches", [])), "done": len(done)})
 
 
@@ -1435,6 +1840,27 @@ def resume(state):
     return {"paused": False, **entry}
 
 
+def requires_signoff(state):
+    """该会话是否卡在人工签收门上（course 档 delivered 且尚未签收）。"""
+    return (state.get("status") == "delivered" and state.get("gate_profile", "course") == "course"
+            and not state.get("signoff"))
+
+
+def signoff(state, operator="human", cycle=0):
+    """人工签收（ADR-007 S5）：交付完成的最后一道人工门，签收后才允许写回项目与打包下载。"""
+    if state.get("status") != "delivered":
+        raise ValueError("只有审查通过（delivered）的交付才能签收")
+    if state.get("signoff"):
+        return {"signoff": state["signoff"], "already": True}
+    entry = _interaction(state, "signoff", by=str(operator or "human")[:80],
+                         profile=state.get("gate_profile", "course"),
+                         cycle=int(cycle or state.get("cycle") or 0),
+                         files=len(state.get("files") or {}))
+    state["signoff"] = {"by": entry["by"], "at": entry["at"], "cycle": entry["cycle"],
+                        "profile": entry["profile"]}
+    return {"signoff": state["signoff"]}
+
+
 def _takeover_checks(state, task, root, files, checks):
     """接管任务的验收登记：默认逐条人工确认；也接受可执行证据，由审查阶段真跑。"""
     tid = task["task_id"]
@@ -1498,14 +1924,63 @@ def takeover(state, root, task_id, files, note="", checks=None, actor="human", r
     return {"takeover": tid, "files": sorted(rels), "checks": len(entries), **entry}
 
 
-def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", allow_tests=False, on_checkpoint=None, plan_client=None, action=""):
+def issue_severity(issue):
+    """问题分级（F-5）：阻断级必须修完；提示级才允许人工放行。
+
+    阻断级的共同点是"结构性/安全性"，不是文风或覆盖率意见：契约死局、缺授权、
+    验收参数无效、测试被篡改、规格漂移、合并冲突、额度受限。
+    """
+    if issue.get("reason") in BLOCKING_REASONS:
+        return "blocking"
+    message = str(issue.get("message") or "")
+    if any(word in message for word in ("被修改或删除", "规格在交付过程中被修改", "无法解决")):
+        return "blocking"
+    return "warning"
+
+
+def blocking_issues(state):
+    return [issue for issue in (state.get("issues") or []) if issue_severity(issue) == "blocking"]
+
+
+def deliver_with_issues(state, note=""):
+    """带已知问题交付（F-1/F-2 出口）：审查反复不收敛时，由人明确放行并留痕。
+
+    只允许在 waiting 且确有未解决问题时调用——否则"带已知问题交付"会变成一个
+    绕过审查的通用按钮。放行后仍受签收门约束（course 档还要人工签收）。
+    F-5 起只放行提示级问题，阻断级必须修完，避免"一行契约死局也能被放过去"。
+    """
+    if state.get("status") != "waiting":
+        raise ValueError("只有等待人工处理时才能带已知问题交付")
+    issues = state.get("issues") or []
+    if not issues:
+        raise ValueError("当前没有未解决问题，请直接继续推进")
+    blocking = blocking_issues(state)
+    if blocking:
+        raise ValueError(
+            f"仍有 {len(blocking)} 条阻断级问题（{blocking[0].get('message', '')[:60]}…），"
+            "必须先修复或改契约；只有提示级问题允许带交付")
+    state["known_issues"] = [
+        {"message": _normalize_message(issue.get("message", "")), "tasks": list(issue.get("task_ids") or []),
+         "reason": issue.get("reason", ""), "path": issue.get("path", ""), "severity": issue_severity(issue)}
+        for issue in issues[:20]
+    ]
+    _interaction(state, "deliver_with_issues", count=len(state["known_issues"]), note=str(note or "").strip()[:500])
+    state.update(status="delivered", issues=[], review_digest="", review_keys=[], stall_rounds=0, question="")
+    return {"delivered_with_issues": len(state["known_issues"])}
+
+
+def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", allow_tests=False,
+            on_checkpoint=None, plan_client=None, action="", review_client=None, grants=None):
     """Advance one batch or decision. State is persisted by the caller.
 
     action：pause / resume 只改交互状态，不推进流水线；缺省按 status 正常推进。
+    grants：人工显式授权的写入路径（F-1 正门），只在 waiting 答复时生效。
     暂停后 advance 一律不调模型，等 resume 后由下一次调用继续，保证批次边界可停。
     on_checkpoint(state)：每批成功产物落地后回调一次，供调用方把会话检查点写盘，
     避免长批次中断后丢失已完成任务。
-    plan_client：规划/审查角色专用客户端（分解、返工编排、代码审查）；缺省退回 client。
+    plan_client：规划角色专用客户端（分解、返工编排）；缺省退回 client。
+    review_client：代码审查角色专用客户端；缺省退回 plan_client。换成异构模型是为了
+    打断"实现者自己判自己"的相关性盲区（ADR-007 D6）。
     """
     action = str(action or "").strip().lower()
     if action == "pause":
@@ -1522,9 +1997,26 @@ def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", a
         if on_checkpoint:
             on_checkpoint(state)
         return result
+    if action == "signoff":
+        result = signoff(state, operator=answer or "human", cycle=state.get("cycle") or 0)
+        _emit(recorder, "human.decision", stage="interaction", actor="human",
+              data={"action": "signoff", "by": state["signoff"]["by"], "profile": state["signoff"]["profile"],
+                    "files": len(state.get("files") or {})})
+        if on_checkpoint:
+            on_checkpoint(state)
+        return result
+    if action == "deliver_with_issues":
+        result = deliver_with_issues(state, answer)
+        _emit(recorder, "human.decision", stage="interaction", actor="human",
+              data={"action": "deliver_with_issues", "count": result["delivered_with_issues"],
+                    "profile": state.get("gate_profile", "course")})
+        if on_checkpoint:
+            on_checkpoint(state)
+        return result
     if state.get("paused"):
         return {"paused": True, "need_resume": True, "pause_reason": state.get("pause_reason", "")}
     plan_client = plan_client or client
+    assert_spec_frozen(state)
     if stage := state.get("model_retry_stage"):
         if not client:
             state["question"] = "请启用模型服务后重试当前阶段。"
@@ -1540,15 +2032,18 @@ def advance(state, root, pipeline, cfg, client=None, recorder=None, answer="", a
         state.pop("payment_retry_stage", None)
         state.update(status=stage, question="", issues=[i for i in state["issues"] if not _payment_issue(i)])
     try:
-        _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, on_checkpoint, plan_client)
+        _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, on_checkpoint,
+                 plan_client, review_client, grants)
     except LLMPaymentRequired:
         state.update(payment_retry_stage=state["status"], status="waiting", question=PAYMENT_QUESTION)
     except (LLMTimeout, IncompleteModelOutput) as exc:
         _pause_model_stage(state, exc)
 
 
-def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, on_checkpoint=None, plan_client=None):
+def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, on_checkpoint=None,
+             plan_client=None, review_client=None, grants=None):
     plan_client = plan_client or client
+    review_client = review_client or plan_client
     status = state["status"]
     if status == "delivered":
         return
@@ -1584,8 +2079,11 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
         state.pop("acceptance_repair", None)
         state.pop("acceptance_repaired_cycle", None)
         next_status = "review" if state.pop("waiting_for_tests", False) and allow_tests else "repair"
-        state.setdefault("user_decisions", []).append({"cycle": state["cycle"], "question": state["question"], "answer": answer.strip()})
-        state.update(status=next_status, answer=answer.strip(), question="", repair_until=state["cycle"] + 2,
+        answer_text = answer.strip()
+        state.setdefault("user_decisions", []).append({"cycle": state["cycle"], "question": state["question"], "answer": answer_text})
+        # 显式授权的路径优先；答复文本里的授权语义只作兜底（F-1 正门 / 兜底两条路都留）。
+        grant_paths(state, list(grants or []) + _contract_grants(answer_text))
+        state.update(status=next_status, answer=answer_text, question="", repair_until=state["cycle"] + 2,
                      allow_tests=bool(allow_tests) or state["allow_tests"])
         return
     if status == "repair":
@@ -1598,7 +2096,7 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
         if not state["allow_tests"]:
             state.update(status="waiting", waiting_for_tests=True, question="请确认是否允许运行本次工作区的项目命令和测试。")
             return
-        result = _review(state, root, plan_client)
+        result = _review(state, root, review_client, recorder)
         if result is None:
             return
         issues, evidence = result
@@ -1639,6 +2137,8 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
     _emit(recorder, "batch.start", stage="execute", actor="orchestrator",
           data={"batch": state["batch"] + 1, "total_batches": len(batches), "tasks": tids,
                 "parallel_limit": batch.get("parallel_limit", 0),
+                "scope_missing": sorted(tid for tid in tids if not (tasks[tid][1].get("files_allowed") or [])),
+                "scope_narrow": sorted(tid for tid in tids if _scope_narrow(tasks[tid][1])),
                 "takeovers": sorted(set(tids) & set(state.get("takeovers", {})))})
     issues = []
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(tids)))) as pool:
@@ -1686,6 +2186,10 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
           data={"batch": state["batch"] + 1, "done": len(clean), "failed": len(issues),
                 "files": sum(len(files) for files, _, _ in clean.values()),
                 "paused": bool(state.get("paused"))})
+    if stats := state.get("context_stats"):
+        # 上下文预算的实际体检结果（ADR-007 S2）：超限被裁剪过就一目了然。
+        _emit(recorder, "context.budget", stage="execute", actor="orchestrator",
+              data={"budget": MAX_CONTEXT_CHARS, **stats})
     if issues:
         for issue in issues:
             for tid in issue["task_ids"]:
@@ -1700,7 +2204,13 @@ def _advance(state, root, pipeline, cfg, client, recorder, answer, allow_tests, 
 
 
 def _failed(state, issues):
-    state.update(issues=issues, status="repair")
+    state.update(issues=issues)
+    if any(issue.get("reason") == "authorization_dead_end" for issue in issues):
+        # F-3：不是代码问题，是缺授权。直接问人，而不是继续返工烧额度。
+        state.update(status="waiting", waiting_for_tests=True,
+                     question="执行 Agent 需要运行项目命令或测试，但本会话没有授权。请确认是否允许运行项目命令和测试后继续。")
+        return
+    state.update(status="repair")
     if issues and all(issue.get("reason") == "invalid_acceptance_check" for issue in issues):
         state.update(status="waiting", question="验收参数在调用额度内未能纠正。可以重试当前批次。")
         return

@@ -1081,6 +1081,7 @@
         <div class="workflow-config-field"><label for="strategy">编排策略</label><select id="strategy"></select></div>
         <div class="workflow-config-field"><label for="maxParallel">并行上限</label><input type="number" id="maxParallel" value="3" min="1" max="8"></div>
         <div class="workflow-config-field"><label for="wipLimit">单角色上限</label><input type="number" id="wipLimit" value="2" min="0" max="8"></div>
+        <div class="workflow-config-field"><label for="orchProfile">规模档位</label><select id="orchProfile"><option value="auto" selected>自动判定</option><option value="small">小（≤12 任务、单模块，串行）</option><option value="large">大（多模块，按策略并行）</option></select></div>
         <div class="workflow-config-field"><label for="autoReview">评审任务</label><select id="autoReview"><option value="off" selected>关</option><option value="on">开（编码→测试→评审）</option></select></div>
       </div>
       <div class="workflow-config-action"><span class="hint" id="strategyHint"></span><button class="primary" id="rePlanBtn" disabled>按当前策略重新编排</button></div>
@@ -1294,15 +1295,20 @@ function workflowMarkup(session) {
   const controls = session.publish_error ? '<button type="button" data-workflow-action="advance">重试写回</button>' :
     terminal ? (phase === "approved"
     ? '<button type="button" class="primary" data-workflow-action="handoff">将通过审查的规格送入编排</button>'
-    : '<a data-workflow-download>下载已审查的交付文件</a>')
+    : (s.can_signoff
+    ? '<button type="button" class="primary" data-workflow-action="signoff">签收并写回项目</button>'
+    : '<a data-workflow-download>下载已审查的交付文件</a>'))
     : s.can_resume
       ? '<button type="button" class="primary" data-workflow-action="resume">继续执行</button>'
-      : (waiting && !retryStage ? '<label>答复<textarea data-workflow-answer rows="3"></textarea></label>' : '')
+      : (waiting && !retryStage ? '<label>答复<textarea data-workflow-answer rows="3"></textarea></label>'
+          + '<label>授权写入路径（可选，只放开这些文件）<input data-contract-grant placeholder="例如 tests/test_order_evidence.py，多个用逗号分隔"></label>'
+          : '')
         + '<button type="button" class="primary" data-workflow-action="advance">' +
         (s.can_resume_acceptance_review ? "核对验收证据" :
           s.can_retry_review ? "重新审查" : s.can_retry_acceptance ? "重试当前批次" :
           retryStage ? "重试当前阶段" : waiting ? "提交答复" : "继续") + '</button>'
-        + (s.can_pause && !waiting ? '<button type="button" data-workflow-action="pause">暂停</button>' : '');
+        + (s.can_pause && !waiting ? '<button type="button" data-workflow-action="pause">暂停</button>' : '')
+        + (s.can_deliver_with_issues ? '<button type="button" data-workflow-action="deliver_with_issues">带已知问题交付</button>' : '');
   let details;
   if (session.kind === "requirements") {
     const issues = new Map([...s.history, ...s.issues].map(item => [item.id, item]));
@@ -1315,8 +1321,31 @@ function workflowMarkup(session) {
       (s.draft ? '<details ' + (terminal ? 'open' : '') + '><summary>设计规格</summary><pre style="white-space:pre-wrap">' +
         esc(s.draft) + '</pre></details>' : '');
   } else {
-    details = '<p>计划 v' + esc(s.plan.version) + '　已执行 ' + s.done.length + ' / ' + s.tasks.length +
+    details = (s.diff_view && s.diff_view.total
+        ? '<div style="background:#fff7e8;border:1px solid #f0d9a8;border-radius:6px;padding:8px 10px;margin-bottom:8px">' +
+          '<p style="margin:0 0 4px"><b>需要你决策的 ' + s.diff_view.total + ' 条</b></p><ul style="margin:0;padding-left:18px">' +
+          s.diff_view.rows.map(r => '<li>' + esc([
+            r.kind === 'decision' ? '待决策' : (r.kind === 'issue' ? '问题' : (r.kind === 'warning' ? '警告' : '未验证')), r.task, r.text
+          ].filter(Boolean).join(' · ')) + '</li>').join('') + '</ul>' +
+          (s.diff_view.hidden ? '<p style="margin:4px 0 0;color:#8a7a55">仅显示前 ' + s.diff_view.rows.length +
+            ' 条，其余 ' + s.diff_view.hidden + ' 条已折叠</p>' : '') + '</div>'
+        : '') +
+      '<p>计划 v' + esc(s.plan.version) + '　已执行 ' + s.done.length + ' / ' + s.tasks.length +
       ' 个任务　规格版本 ' + esc(s.spec_version.slice(0, 12)) + '</p>' +
+      (s.gate_profile ? '<p>交付档位 ' + esc({demo:"演示", course:"课程作业"}[s.gate_profile] || s.gate_profile) +
+        (s.signoff ? '　已由 ' + esc(s.signoff.by) + ' 于 ' + esc((s.signoff.at || "").slice(0, 19).replace("T", " ")) + ' 签收'
+                   : (s.can_signoff ? '　<b style="color:#b26a00">待人工签收</b>' : '')) + '</p>' : '') +
+      (s.known_issue_count ? '<p style="color:#b03a2e">带 ' + s.known_issue_count +
+        ' 条已知问题交付（人工放行，可在复盘里逐条追溯）</p>' : '') +
+      (s.blocking_issue_count ? '<p style="color:#b03a2e">当前有 ' + s.blocking_issue_count +
+        ' 条阻断级问题（契约/篡改测试/规格漂移），必须先修复，不能带问题交付</p>' : '') +
+      (s.metrics ? '<p style="color:#7b879b">返工 ' + s.metrics.repair_rounds + ' 轮　越界写入 ' +
+        s.metrics.scope_violations + ' 次　篡改测试 ' + s.metrics.test_tampered + ' 次　执行类验收 ' +
+        (s.metrics.criterion_with_exec_check_rate == null ? '—'
+          : Math.round(s.metrics.criterion_with_exec_check_rate * 100) + '%') +
+        (s.metrics.repair_scope ? '　返工范围 ' + (s.metrics.repair_scope === 'global' ? '全量' : '一层下游') +
+          (s.metrics.repair_scope_tasks != null ? '（' + s.metrics.repair_scope_tasks + ' 个任务）' : '') : '') +
+        (s.metrics.context_chars_max ? '　上下文峰值 ' + s.metrics.context_chars_max + ' 字符' : '') + '</p>' : '') +
       (s.review_progress ? '<p>审查已完成 ' + s.review_progress.completed + ' 项，剩余 ' +
         s.review_progress.remaining + ' 项</p>' : '') +
       (s.acceptance_remaining ? '<p>待核对验收登记 ' + esc(s.acceptance_remaining) + ' 项</p>' : '') +
@@ -1369,7 +1398,7 @@ function showWorkflowSession(container, session) {
       run();
     }
     if (action === "advance") driveWorkflow(session.kind, container, session);
-    if (action === "pause" || action === "resume") toggleWorkflow(session.kind, container, session, action);
+    if (action === "pause" || action === "resume" || action === "signoff" || action === "deliver_with_issues") toggleWorkflow(session.kind, container, session, action);
   };
 }
 
@@ -1377,10 +1406,14 @@ async function toggleWorkflow(kind, container, session, action) {
   if (workflowBusy[kind]) return;
   workflowBusy[kind] = true;
   const status = container.querySelector("[data-workflow-error]");
-  if (status) status.textContent = action === "pause" ? "正在暂停…" : "正在继续…";
+  if (status) status.textContent = action === "pause" ? "正在暂停…" :
+    action === "signoff" ? "正在签收并写回…" :
+    action === "deliver_with_issues" ? "正在带已知问题交付…" : "正在继续…";
   let applied = false;
   try {
-    session = await api("/api/workflow-session", {id:session.id, revision:session.revision, action});
+    session = await api("/api/workflow-session", {id:session.id, revision:session.revision, action,
+      ...(action === "signoff" ? {answer: "页面签收"} : {}),
+      ...(action === "deliver_with_issues" ? {answer: (container.querySelector("[data-workflow-answer]")?.value || "确认带已知问题交付")} : {})});
     showWorkflowSession(container, session);
     applied = true;
   } catch (error) {
@@ -1396,6 +1429,7 @@ async function driveWorkflow(kind, container, session = null, extra = null) {
   workflowBusy[kind] = true;
   const key = workflowKey(kind);
   let answer = container.querySelector("[data-workflow-answer]")?.value || "";
+  const grantPaths = (container.querySelector("[data-contract-grant]")?.value || "").trim();
   const allowTests = container.querySelector("[data-workflow-tests]")?.checked || false;
   if (allowTests && session?.state.waiting_for_tests && !answer.trim()) answer = "允许执行项目命令和测试";
   const progress = container.querySelector("[data-workflow-error]");
@@ -1425,7 +1459,8 @@ async function driveWorkflow(kind, container, session = null, extra = null) {
       message.textContent = "正在处理…";
       const revision = session.revision;
       const response = await api("/api/workflow-session", {id:session.id, revision,
-        answer:waiting ? answer : "", allow_tests:waiting && allowTests});
+        answer:waiting ? answer : "", allow_tests:waiting && allowTests,
+        ...(waiting && grantPaths ? {contract_grants:grantPaths} : {})});
       if (response.stale && response.revision === revision) {
         session = response;
         showWorkflowSession(container, session);
@@ -1488,6 +1523,11 @@ function showDeliveryStart() {
   container.innerHTML = '<div class="card"><h4>执行与独立审查</h4>' +
     '<p>项目命令在临时副本运行，使用当前系统账户的权限。开启前请确认你信任项目代码。</p>' +
     '<label><input type="checkbox" data-workflow-tests> 允许运行构建、启动和测试命令</label>' +
+    '<label>交付档位 <select data-gate-profile>' +
+      '<option value="course" selected>课程作业（交付后需人工签收才写回）</option>' +
+      '<option value="demo">演示（跑通即可，跳过签收）</option>' +
+    '</select></label>' +
+    '<p class="hint">档位只影响“谁放行交付”，不影响代码生成：课程作业必须在审查通过后由人点一次“签收并写回项目”。</p>' +
     '<div class="idea-actions"><button type="button" class="primary" data-start-delivery>开始新的执行</button>' +
     '<button type="button" data-resume-delivery>查看已有执行</button></div><p data-workflow-error role="status"></p></div>';
   container.onclick = event => {
@@ -1504,6 +1544,7 @@ function showDeliveryStart() {
         spec_text:specText, project_id:state.project?.id, template:state.templateKey,
         requirements_id:approvedRequirements?.text === specText ? approvedRequirements.id : undefined,
         allow_tests:container.querySelector("[data-workflow-tests]").checked, orchestrate:readOrchestrate(),
+        gate_profile:container.querySelector("[data-gate-profile]").value,
         decompose:{granularity:$("#granularity").value, auto_review_task:$("#autoReview").value === "on"},
         tasks:state.tasks, plan:state.plan,
       });
@@ -1567,9 +1608,18 @@ function updateWfSummary() {
   const el = $("#wfSummary");
   if (!el) return;
   const txt = s => s && s.selectedIndex >= 0 ? s.options[s.selectedIndex].text : "";
+  // 小档位强制串行（后端 apply_profile 会压成 max_parallel=1），界面上把并行上限同步锁掉，避免说了不算
+  const small = $("#orchProfile") && $("#orchProfile").value === "small";
+  const parallel = $("#maxParallel");
+  if (parallel) {
+    if (small) { parallel.dataset.keep = parallel.dataset.keep || parallel.value; parallel.value = "1"; parallel.disabled = true; }
+    else if (parallel.disabled) { parallel.value = parallel.dataset.keep || "3"; parallel.disabled = false; }
+  }
   const parts = [];
   const gv = txt($("#granularity")); if (gv) parts.push(gv.split("（")[0]);
   const sv = $("#strategy").value ? txt($("#strategy")) : ""; if (sv) parts.push(sv);
+  const pv = $("#orchProfile") ? txt($("#orchProfile")).split("（")[0] : "";
+  if (pv) parts.push(pv);
   parts.push(`并行 ${$("#maxParallel").value || 3}`, `单角色 ${$("#wipLimit").value || 2}`, `评审 ${$("#autoReview").value === "on" ? "开" : "关"}`);
   el.textContent = parts.join(" · ");
 }
@@ -1578,7 +1628,7 @@ $("#wfToggle").onclick = () => {
   const open = $("#workflowConfig").classList.toggle("open");
   $("#wfBody").hidden = !open;
 };
-["granularity", "strategy", "maxParallel", "wipLimit", "autoReview"].forEach(id => $("#" + id).addEventListener("change", updateWfSummary));
+["granularity", "strategy", "maxParallel", "wipLimit", "autoReview", "orchProfile"].forEach(id => $("#" + id).addEventListener("change", updateWfSummary));
 
 /* ---------------- M4 项目类型模板 ---------------- */
 let strategyList = [];
@@ -1685,6 +1735,7 @@ function readOrchestrate() {
     strategy: $("#strategy").value,
     max_parallel: parseInt($("#maxParallel").value || "3", 10),
     per_role_wip_limit: parseInt($("#wipLimit").value || "2", 10),
+    profile: $("#orchProfile")?.value || "auto",
   };
 }
 
